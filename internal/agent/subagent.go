@@ -21,6 +21,50 @@ type SubTask struct {
 	ContextData string `json:"context_data,omitempty"`
 }
 
+// UnmarshalJSON allows flexible decoding of SubTask fields (e.g. nested object/array in context_data,
+// or common alias keys like task/prompt/context) so LLM tool calls don't fail on valid nested JSON.
+func (t *SubTask) UnmarshalJSON(data []byte) error {
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	if len(raw) == 0 {
+		return nil
+	}
+
+	t.Role = rawJSONToString(raw["role"])
+	t.Instruction = rawJSONToString(raw["instruction"])
+	if t.Instruction == "" {
+		if v := rawJSONToString(raw["task"]); v != "" {
+			t.Instruction = v
+		} else if v := rawJSONToString(raw["prompt"]); v != "" {
+			t.Instruction = v
+		}
+	}
+	t.ContextData = rawJSONToString(raw["context_data"])
+	if t.ContextData == "" {
+		if v := rawJSONToString(raw["context"]); v != "" {
+			t.ContextData = v
+		} else if v := rawJSONToString(raw["data"]); v != "" {
+			t.ContextData = v
+		}
+	}
+	return nil
+}
+
+func rawJSONToString(raw json.RawMessage) string {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" {
+		return ""
+	}
+	var s string
+	if err := json.Unmarshal(raw, &s); err == nil {
+		return s
+	}
+	// For nested JSON objects, arrays, numbers, or booleans, preserve as compact JSON string.
+	return trimmed
+}
+
 // SubTaskResult holds the result from a single sub-agent execution
 type SubTaskResult struct {
 	Role     string        `json:"role"`
@@ -68,12 +112,13 @@ func (s *SubagentTool) Name() string {
 func (s *SubagentTool) Description() string {
 	return `Mendelegasikan sub-tugas ke sub-agen spesialis dengan konteks terisolasi.
 
-SINGLE TASK: Kirim satu tugas dengan "role" dan "instruction".
-PARALLEL MULTI-TASK: Kirim array "tasks" berisi beberapa sub-tugas sekaligus.
+SINGLE TASK (1 sub-agen — PALING DIREKOMENDASIKAN):
+Langsung kirim parameter "role", "instruction", dan opsional "context_data". TIDAK PERLU menggunakan parameter "tasks".
+Contoh: {"role": "analyst", "instruction": "Analisis data target", "context_data": "domain: example.go.id"}
 
-Sub-agen spesialis efisien karena: konteks terisolasi (hemat token), bisa berjalan paralel, dan masing-masing fokus pada satu aspek.
-
-Gunakan untuk: analisis data multi-aspek, riset terpisah, penulisan kode, review, atau tugas apapun yang bisa dipecah.
+PARALLEL MULTI-TASK (2+ sub-agen sekaligus):
+Kirim parameter "tasks" berisi JSON array valid dari objek tugas.
+Contoh: {"tasks": "[{\"role\":\"researcher\",\"instruction\":\"Cari info A\"},{\"role\":\"analyst\",\"instruction\":\"Analisis B\"}]"}
 
 Contoh peran: 'coder', 'researcher', 'analyst', 'secretary', 'reviewer', 'writer', 'translator'.`
 }
@@ -84,15 +129,15 @@ func (s *SubagentTool) Parameters() tools.ParametersSchema {
 		Properties: map[string]tools.ParameterProperty{
 			"role": {
 				Type:        "string",
-				Description: "Peran sub-agen untuk single task (contoh: 'coder', 'researcher', 'analyst').",
+				Description: "Peran sub-agen untuk single task (contoh: 'coder', 'researcher', 'analyst'). Gunakan ini untuk 1 tugas.",
 			},
 			"instruction": {
 				Type:        "string",
-				Description: "Instruksi tugas spesifik untuk single task.",
+				Description: "Instruksi tugas spesifik untuk single task. Gunakan ini bersama 'role' untuk 1 tugas (tanpa perlu parameter 'tasks').",
 			},
 			"context_data": {
 				Type:        "string",
-				Description: "Data/konteks relevan yang dibutuhkan sub-agen (hanya yang diperlukan).",
+				Description: "Data/konteks relevan yang dibutuhkan sub-agen (opsional).",
 			},
 			"model": {
 				Type:        "string",
@@ -100,7 +145,7 @@ func (s *SubagentTool) Parameters() tools.ParametersSchema {
 			},
 			"tasks": {
 				Type:        "string",
-				Description: "JSON array sub-tugas untuk parallel execution. Format: [{\"role\":\"analyst\",\"instruction\":\"...\",\"context_data\":\"...\"},...]. Jika diisi, 'role' dan 'instruction' di atas diabaikan.",
+				Description: "Khusus untuk 2+ sub-tugas paralel: JSON array string valid, contoh: [{\"role\":\"analyst\",\"instruction\":\"Analisis X\",\"context_data\":\"data X\"}]. Untuk 1 tugas saja, gunakan parameter 'role' dan 'instruction' langsung agar lebih sederhana.",
 			},
 		},
 		Required: []string{},
@@ -110,10 +155,15 @@ func (s *SubagentTool) Parameters() tools.ParametersSchema {
 func (s *SubagentTool) Execute(ctx context.Context, args map[string]interface{}) (string, error) {
 	modelOverride, _ := args["model"].(string)
 
-	// Check if this is a parallel multi-task request
-	tasksJSON, _ := args["tasks"].(string)
-	if strings.TrimSpace(tasksJSON) != "" {
-		return s.executeParallel(ctx, tasksJSON, modelOverride)
+	// Check if this is a parallel multi-task request (accepts string, native JSON array, or native JSON object)
+	if rawTasks, exists := args["tasks"]; exists && rawTasks != nil {
+		tasks, hasTasks, err := extractTasksArg(rawTasks)
+		if err != nil {
+			return "", fmt.Errorf("gagal parsing tasks JSON: %w", err)
+		}
+		if hasTasks {
+			return s.executeParallelTasks(ctx, tasks, modelOverride)
+		}
 	}
 
 	// Single task execution
@@ -125,10 +175,10 @@ func (s *SubagentTool) Execute(ctx context.Context, args map[string]interface{})
 
 	instruction, _ := args["instruction"].(string)
 	if strings.TrimSpace(instruction) == "" {
-		return "", fmt.Errorf("argumen 'instruction' wajib diisi untuk delegasi sub-agen")
+		return "", fmt.Errorf("argumen 'instruction' wajib diisi untuk delegasi sub-agen (contoh: {\"role\": \"analyst\", \"instruction\": \"...\"})")
 	}
 
-	contextData, _ := args["context_data"].(string)
+	contextData := anyToString(args["context_data"])
 
 	result := s.executeSingleTask(ctx, SubTask{
 		Role:        role,
@@ -151,17 +201,18 @@ func (s *SubagentTool) Execute(ctx context.Context, args map[string]interface{})
 	return sb.String(), nil
 }
 
-// executeParallel runs multiple sub-tasks concurrently with semaphore control
+// executeParallel runs multiple sub-tasks concurrently from a JSON string
 func (s *SubagentTool) executeParallel(ctx context.Context, tasksJSON string, modelOverride string) (string, error) {
-	// Parse tasks array
 	var tasks []SubTask
-
-	// Try JSON parsing
 	tasksJSON = strings.TrimSpace(tasksJSON)
 	if err := parseJSONTasks(tasksJSON, &tasks); err != nil {
 		return "", fmt.Errorf("gagal parsing tasks JSON: %w", err)
 	}
+	return s.executeParallelTasks(ctx, tasks, modelOverride)
+}
 
+// executeParallelTasks runs multiple parsed sub-tasks concurrently with semaphore control
+func (s *SubagentTool) executeParallelTasks(ctx context.Context, tasks []SubTask, modelOverride string) (string, error) {
 	if len(tasks) == 0 {
 		return "", fmt.Errorf("array 'tasks' kosong")
 	}
@@ -528,16 +579,279 @@ func (s *SubagentTool) executeSingleTask(ctx context.Context, task SubTask, mode
 	}
 }
 
-// parseJSONTasks parses JSON array of tasks with error handling
-func parseJSONTasks(jsonStr string, tasks *[]SubTask) error {
-	jsonStr = strings.TrimSpace(jsonStr)
+func anyToString(v interface{}) string {
+	if v == nil {
+		return ""
+	}
+	if s, ok := v.(string); ok {
+		return s
+	}
+	b, err := json.Marshal(v)
+	if err != nil {
+		return fmt.Sprintf("%v", v)
+	}
+	return string(b)
+}
 
-	// Try direct JSON array parsing
-	if err := json.Unmarshal([]byte(jsonStr), tasks); err == nil && len(*tasks) > 0 {
-		return nil
+func extractTasksArg(raw interface{}) ([]SubTask, bool, error) {
+	if raw == nil {
+		return nil, false, nil
+	}
+	switch v := raw.(type) {
+	case string:
+		if strings.TrimSpace(v) == "" {
+			return nil, false, nil
+		}
+		var tasks []SubTask
+		if err := parseJSONTasks(v, &tasks); err != nil {
+			return nil, false, err
+		}
+		return tasks, true, nil
+	default:
+		b, err := json.Marshal(v)
+		if err != nil {
+			return nil, false, fmt.Errorf("gagal mengonversi parameter 'tasks' ke JSON: %w", err)
+		}
+		trimmed := strings.TrimSpace(string(b))
+		if trimmed == "" || trimmed == "null" || trimmed == "[]" || trimmed == "{}" {
+			return nil, false, nil
+		}
+		var tasks []SubTask
+		if err := parseJSONTasks(trimmed, &tasks); err != nil {
+			return nil, false, err
+		}
+		return tasks, true, nil
+	}
+}
+
+// parseJSONTasks parses tasks from a JSON string with resilient handling for:
+// - JSON array with arbitrary whitespace/newlines or markdown fences
+// - Single JSON task object (auto-wrapped into a 1-element slice)
+// - Wrapper object {"tasks": [...]}
+// - Double-encoded / escaped JSON strings
+// - JSON array of JSON-encoded task strings
+// - Unescaped control chars inside strings and trailing commas
+func parseJSONTasks(jsonStr string, tasks *[]SubTask) error {
+	cleaned := stripMarkdownCodeFence(strings.TrimPrefix(strings.TrimSpace(jsonStr), "\uFEFF"))
+	if cleaned == "" {
+		return fmt.Errorf("parameter 'tasks' kosong. Untuk 1 sub-agen, kirim langsung parameter terpisah {\"role\": \"analyst\", \"instruction\": \"...\"}. Untuk banyak sub-agen paralel, kirim JSON array [{\"role\": \"analyst\", \"instruction\": \"...\"}]")
 	}
 
-	return fmt.Errorf("format tasks tidak valid: harus JSON array [{\"role\":\"...\",\"instruction\":\"...\"}]")
+	// Unwrap double-encoded JSON strings (e.g. "\"[{\\\"role\\\":...}]\"") up to 3 layers.
+	for i := 0; i < 3; i++ {
+		if len(cleaned) >= 2 && cleaned[0] == '"' && cleaned[len(cleaned)-1] == '"' {
+			var unwrapped string
+			if err := json.Unmarshal([]byte(cleaned), &unwrapped); err == nil {
+				unwrapped = stripMarkdownCodeFence(strings.TrimSpace(unwrapped))
+				if unwrapped != "" && unwrapped != cleaned {
+					cleaned = unwrapped
+					continue
+				}
+			}
+		}
+		break
+	}
+
+	candidates := []string{cleaned}
+	if sanitized := sanitizeLLMJSON(cleaned); sanitized != cleaned {
+		candidates = append(candidates, sanitized)
+	}
+	if extracted := extractJSONEnvelope(cleaned); extracted != "" && extracted != cleaned {
+		candidates = append(candidates, extracted)
+		if sanitized := sanitizeLLMJSON(extracted); sanitized != extracted {
+			candidates = append(candidates, sanitized)
+		}
+	}
+
+	var lastErr error
+	for _, cand := range candidates {
+		parsed, err := tryUnmarshalTasks(cand)
+		if err == nil && len(parsed) > 0 {
+			*tasks = parsed
+			return nil
+		}
+		if err != nil {
+			lastErr = err
+		}
+	}
+
+	if lastErr != nil {
+		return fmt.Errorf("format 'tasks' tidak valid (%v). Untuk 1 sub-agen, JANGAN pakai parameter 'tasks' — langsung kirim parameter terpisah: {\"role\": \"analyst\", \"instruction\": \"...\"}. Untuk banyak sub-agen paralel, kirim JSON array valid: [{\"role\": \"analyst\", \"instruction\": \"...\", \"context_data\": \"...\"}]", lastErr)
+	}
+	return fmt.Errorf("format 'tasks' tidak valid: tidak ditemukan objek tugas dengan field 'instruction'. Untuk 1 sub-agen, langsung kirim {\"role\": \"analyst\", \"instruction\": \"...\"}")
+}
+
+func tryUnmarshalTasks(raw string) ([]SubTask, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, fmt.Errorf("empty json")
+	}
+
+	// 1. Standard JSON array of SubTask objects
+	var arr []SubTask
+	arrErr := json.Unmarshal([]byte(raw), &arr)
+	if arrErr == nil {
+		valid := normalizeParsedTasks(arr)
+		if len(valid) > 0 {
+			return valid, nil
+		}
+	}
+
+	// 2. JSON array of JSON-encoded strings (e.g. ["{\"role\":\"analyst\",\"instruction\":\"...\"}"])
+	var strArr []string
+	if err := json.Unmarshal([]byte(raw), &strArr); err == nil && len(strArr) > 0 {
+		var collected []SubTask
+		for _, elem := range strArr {
+			var sub []SubTask
+			if err := parseJSONTasks(elem, &sub); err == nil && len(sub) > 0 {
+				collected = append(collected, sub...)
+			}
+		}
+		if len(collected) > 0 {
+			return collected, nil
+		}
+	}
+
+	// 3. Single JSON object (either a single SubTask or a wrapper {"tasks": ...})
+	if strings.HasPrefix(raw, "{") {
+		var wrapper struct {
+			Tasks json.RawMessage `json:"tasks"`
+		}
+		if err := json.Unmarshal([]byte(raw), &wrapper); err == nil && len(strings.TrimSpace(string(wrapper.Tasks))) > 0 {
+			var nested []SubTask
+			if err := parseJSONTasks(string(wrapper.Tasks), &nested); err == nil && len(nested) > 0 {
+				return nested, nil
+			}
+		}
+
+		var single SubTask
+		objErr := json.Unmarshal([]byte(raw), &single)
+		if objErr == nil {
+			valid := normalizeParsedTasks([]SubTask{single})
+			if len(valid) > 0 {
+				return valid, nil
+			}
+			return nil, fmt.Errorf("objek tugas tidak memiliki field 'instruction'")
+		}
+		return nil, objErr
+	}
+
+	if arrErr != nil {
+		return nil, arrErr
+	}
+	return nil, fmt.Errorf("array 'tasks' tidak berisi tugas valid dengan field 'instruction'")
+}
+
+func normalizeParsedTasks(in []SubTask) []SubTask {
+	var out []SubTask
+	for _, t := range in {
+		t.Role = strings.TrimSpace(t.Role)
+		t.Instruction = strings.TrimSpace(t.Instruction)
+		t.ContextData = strings.TrimSpace(t.ContextData)
+		if t.Instruction == "" {
+			continue
+		}
+		if t.Role == "" {
+			t.Role = "general"
+		}
+		out = append(out, t)
+	}
+	return out
+}
+
+func stripMarkdownCodeFence(s string) string {
+	s = strings.TrimSpace(s)
+	if !strings.HasPrefix(s, "```") {
+		return s
+	}
+	if nl := strings.Index(s, "\n"); nl != -1 {
+		s = s[nl+1:]
+	} else {
+		s = strings.TrimPrefix(s, "```")
+	}
+	if idx := strings.LastIndex(s, "```"); idx != -1 {
+		s = s[:idx]
+	}
+	return strings.TrimSpace(s)
+}
+
+func extractJSONEnvelope(s string) string {
+	firstArr := strings.Index(s, "[")
+	firstObj := strings.Index(s, "{")
+	start := -1
+	var endChar byte
+	switch {
+	case firstArr != -1 && (firstObj == -1 || firstArr < firstObj):
+		start = firstArr
+		endChar = ']'
+	case firstObj != -1:
+		start = firstObj
+		endChar = '}'
+	default:
+		return ""
+	}
+	end := strings.LastIndexByte(s, endChar)
+	if end <= start {
+		return ""
+	}
+	return strings.TrimSpace(s[start : end+1])
+}
+
+// sanitizeLLMJSON repairs common LLM JSON formatting mistakes without altering valid JSON:
+// 1. Escapes raw unescaped newlines/carriage returns/tabs inside JSON string literals.
+// 2. Removes trailing commas before ']' or '}' outside strings.
+func sanitizeLLMJSON(s string) string {
+	var buf strings.Builder
+	buf.Grow(len(s) + 16)
+
+	inString := false
+	escaped := false
+
+	for i := 0; i < len(s); i++ {
+		ch := s[i]
+		if inString {
+			if escaped {
+				buf.WriteByte(ch)
+				escaped = false
+				continue
+			}
+			switch ch {
+			case '\\':
+				buf.WriteByte(ch)
+				escaped = true
+			case '"':
+				buf.WriteByte(ch)
+				inString = false
+			case '\n':
+				buf.WriteString(`\n`)
+			case '\r':
+				buf.WriteString(`\r`)
+			case '\t':
+				buf.WriteString(`\t`)
+			default:
+				buf.WriteByte(ch)
+			}
+			continue
+		}
+
+		if ch == '"' {
+			inString = true
+			buf.WriteByte(ch)
+			continue
+		}
+		if ch == ',' {
+			// Skip trailing comma if next non-whitespace character is ']' or '}'
+			j := i + 1
+			for j < len(s) && (s[j] == ' ' || s[j] == '\t' || s[j] == '\n' || s[j] == '\r') {
+				j++
+			}
+			if j < len(s) && (s[j] == ']' || s[j] == '}') {
+				continue
+			}
+		}
+		buf.WriteByte(ch)
+	}
+	return buf.String()
 }
 
 // isPlaceholderModel reports whether a model identifier is an unresolved routing placeholder
