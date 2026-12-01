@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"goassistant/internal/config"
-	"goassistant/internal/tools/pybrowser"
 
 	mcpclient "github.com/mark3labs/mcp-go/client"
 	"github.com/mark3labs/mcp-go/client/transport"
@@ -273,23 +272,6 @@ func (m *MCPManager) StartAndRegister(ctx context.Context, reg *Registry) error 
 			resolvedArgs := make([]string, len(srvCfg.Args))
 			for i, arg := range srvCfg.Args {
 				resolvedArgs[i] = resolveArgPath(arg)
-			}
-
-			// Auto-extract embedded python scripts if browser_use target directory or files are missing
-			if srvCfg.Name == "browser_use" {
-				targetDir := "scripts/browser_use_mcp"
-				for _, a := range resolvedArgs {
-					if strings.Contains(a, "browser_use_mcp") {
-						if fi, err := os.Stat(a); err == nil && fi.IsDir() {
-							targetDir = a
-							break
-						} else if filepath.Ext(a) == "" {
-							targetDir = a
-							break
-						}
-					}
-				}
-				_ = pybrowser.EnsureScriptsExtracted(targetDir)
 			}
 
 			stdioTrans := transport.NewStdio(resolvedCmd, envList, resolvedArgs...)

@@ -165,8 +165,6 @@ func resolvePython() (string, error) {
 		filepath.Join("scripts", "pptx_engine", "venv-pptx"),
 		filepath.Join("scripts", "pptx_engine", "venv"),
 		filepath.Join("scripts", "pptx_engine", ".venv"),
-		filepath.Join("scripts", "browser_use_mcp", "venv"),
-		filepath.Join("scripts", "browser_use_mcp", ".venv"),
 	}
 
 	var candidates []string

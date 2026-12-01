@@ -21,10 +21,9 @@ func GetRegistry() *Registry {
 		defaultRegistry = &Registry{
 			tools: make(map[string]Tool),
 		}
-		// Register built-in tools (Browser is baseline fallback, upgraded by Python browser-use MCP)
+		// Register built-in tools
 		defaultRegistry.Register(&DateTimeTool{})
 		defaultRegistry.Register(&WebSearchTool{})
-		defaultRegistry.Register(&BrowserAutomationTool{})
 		defaultRegistry.Register(&HTTPClientTool{})
 		defaultRegistry.Register(&BashTool{})
 		defaultRegistry.Register(&AskPasswordTool{})

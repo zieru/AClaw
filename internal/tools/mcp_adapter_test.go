@@ -3,7 +3,6 @@ package tools
 import (
 	"context"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -204,66 +203,5 @@ func TestLiveA7G3Connection(t *testing.T) {
 	t.Logf("a7g3_export_chart_image live response:\n%s", imgRes)
 }
 
-func TestLiveBrowserUseMCPConnection(t *testing.T) {
-	scriptsDir, err := filepath.Abs("../../scripts/browser_use_mcp")
-	if err != nil {
-		t.Fatalf("failed to resolve scripts path: %v", err)
-	}
-	serverPy := filepath.Join(scriptsDir, "server.py")
-	if _, err := os.Stat(serverPy); err != nil {
-		t.Skipf("server.py not found at %s, skipping test", serverPy)
-	}
-
-	uvCmd := expandCommandPath("uv")
-	if _, err := exec.LookPath(uvCmd); err != nil {
-		t.Skipf("uv executable not found in PATH (%v), skipping live browser_use test", err)
-	}
-
-	mgr := NewMCPManager([]config.MCPServerConfig{
-		{
-			Name:      "browser_use",
-			Enabled:   true,
-			Transport: "stdio",
-			Command:   "uv",
-			Args:      []string{"run", "--directory", scriptsDir, "python", "server.py"},
-			Prefix:    "",
-		},
-	})
-	defer mgr.Close()
-
-	reg := &Registry{
-		tools: make(map[string]Tool),
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
-	defer cancel()
-
-	if err := mgr.StartAndRegister(ctx, reg); err != nil {
-		t.Fatalf("failed to start and register browser_use MCP: %v", err)
-	}
-
-	tool, ok := reg.Get("browser")
-	if !ok {
-		t.Fatalf("expected tool 'browser' to be registered in Registry")
-	}
-
-	if tool.Name() != "browser" {
-		t.Errorf("expected tool name 'browser', got %s", tool.Name())
-	}
-
-	params := tool.Parameters()
-	if _, hasTask := params.Properties["task"]; !hasTask {
-		t.Errorf("expected 'task' property in tool parameters, got: %+v", params.Properties)
-	}
-	if _, hasModel := params.Properties["model"]; !hasModel {
-		t.Errorf("expected 'model' property in tool parameters")
-	}
-	if _, hasHeadless := params.Properties["headless"]; !hasHeadless {
-		t.Errorf("expected 'headless' property in tool parameters")
-	}
-
-	t.Logf("✅ Successfully connected to browser-use MCP server! Tool '%s' registered with %d properties.",
-		tool.Name(), len(params.Properties))
-}
 
 
