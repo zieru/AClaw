@@ -243,13 +243,10 @@ func (s *SubagentTool) executeSingleTask(ctx context.Context, task SubTask, mode
 		role = "general"
 	}
 
-	// Sanitize modelOverride (remove invalid strings like 'auto', role name, etc.)
+	// Sanitize modelOverride (remove invalid strings like 'auto', '*/auto', role name, etc.)
 	modelOverride = strings.TrimSpace(modelOverride)
 	lowerModel := strings.ToLower(modelOverride)
-	isInvalidModel := lowerModel == "" ||
-		lowerModel == "auto" ||
-		lowerModel == "default" ||
-		lowerModel == "none" ||
+	isInvalidModel := isPlaceholderModel(modelOverride) ||
 		lowerModel == strings.ToLower(role) ||
 		lowerModel == "analyst" ||
 		lowerModel == "coder" ||
@@ -267,7 +264,6 @@ func (s *SubagentTool) executeSingleTask(ctx context.Context, task SubTask, mode
 	cfg := config.Get()
 	timeout := 75 * time.Second
 	tokenBudget := 2048
-	preferredProv := ""
 	if cfg != nil {
 		if cfg.SubAgent.TimeoutSeconds > 0 {
 			timeout = time.Duration(cfg.SubAgent.TimeoutSeconds) * time.Second
@@ -275,56 +271,63 @@ func (s *SubagentTool) executeSingleTask(ctx context.Context, task SubTask, mode
 		if cfg.SubAgent.TokenBudgetPerTask > 0 {
 			tokenBudget = cfg.SubAgent.TokenBudgetPerTask
 		}
-		preferredProv = cfg.Defaults.DefaultProvider
 	}
 
-	// Parse provider:model override if explicitly provided (e.g. "openai:gpt-4o")
+	// Parse explicit provider:model override if provided (e.g. "openai:gpt-4o")
+	preferredProv := ""
 	if modelOverride != "" && strings.Contains(modelOverride, ":") && !strings.HasPrefix(strings.ToLower(modelOverride), "combo:") {
 		parts := strings.SplitN(modelOverride, ":", 2)
 		if strings.TrimSpace(parts[0]) != "" {
 			preferredProv = strings.TrimSpace(parts[0])
 		}
-		modelOverride = strings.TrimSpace(parts[1])
+		candidateModel := strings.TrimSpace(parts[1])
+		if isPlaceholderModel(candidateModel) {
+			modelOverride = ""
+		} else {
+			modelOverride = candidateModel
+		}
 	}
 
-	// Inherit active model and provider from parent context
+	// Inherit active provider and model from parent context BEFORE falling back to config defaults
 	parentProv, parentModel := GetActiveModelInfo(ctx)
 	parentProv = strings.TrimSpace(parentProv)
 	parentModel = strings.TrimSpace(parentModel)
 
-	if preferredProv == "" || strings.EqualFold(preferredProv, "auto") {
-		if parentProv != "" {
+	if preferredProv == "" || strings.EqualFold(preferredProv, "auto") || strings.EqualFold(preferredProv, "default") {
+		if parentProv != "" && !strings.EqualFold(parentProv, "auto") && !strings.EqualFold(parentProv, "default") {
 			preferredProv = parentProv
 		} else if cfg != nil && cfg.Defaults.DefaultProvider != "" {
 			preferredProv = cfg.Defaults.DefaultProvider
 		}
 	}
 
-	// If modelOverride is still empty, resolve hierarchically:
-	// 1. Parent active model
-	// 2. Default model of active provider (from providerManager)
-	// 3. First non-scraper provider's default model
-	// 4. Config default model
+	// If modelOverride is still empty, resolve hierarchically while rejecting placeholders (auto, default, */auto):
+	// 1. Parent active model (if concrete)
+	// 2. Active provider's concrete DefaultModel or first concrete entry in Models()
+	// 3. First non-scraper provider's concrete model
+	// 4. Config default model (if concrete)
 	if modelOverride == "" {
-		if parentModel != "" && !strings.EqualFold(parentModel, "auto") {
+		if !isPlaceholderModel(parentModel) {
 			modelOverride = parentModel
 		} else if preferredProv != "" && s.providerManager != nil {
-			if p, ok := s.providerManager.Get(preferredProv); ok && p != nil && p.DefaultModel() != "" {
-				modelOverride = p.DefaultModel()
+			if p, ok := s.providerManager.Get(preferredProv); ok && p != nil {
+				modelOverride = firstConcreteProviderModel(p)
 			}
 		}
 		if modelOverride == "" && s.providerManager != nil {
 			for _, p := range s.providerManager.ListAll() {
-				if p.Type() != "gemini_web" && p.Type() != "gemini_scrape" && p.DefaultModel() != "" {
-					modelOverride = p.DefaultModel()
-					if preferredProv == "" {
-						preferredProv = p.Name()
+				if p.Type() != "gemini_web" && p.Type() != "gemini_scrape" {
+					if m := firstConcreteProviderModel(p); m != "" {
+						modelOverride = m
+						if preferredProv == "" {
+							preferredProv = p.Name()
+						}
+						break
 					}
-					break
 				}
 			}
 		}
-		if modelOverride == "" && cfg != nil && cfg.Defaults.DefaultModel != "" {
+		if modelOverride == "" && cfg != nil && !isPlaceholderModel(cfg.Defaults.DefaultModel) {
 			modelOverride = cfg.Defaults.DefaultModel
 		}
 	}
@@ -536,3 +539,32 @@ func parseJSONTasks(jsonStr string, tasks *[]SubTask) error {
 
 	return fmt.Errorf("format tasks tidak valid: harus JSON array [{\"role\":\"...\",\"instruction\":\"...\"}]")
 }
+
+// isPlaceholderModel reports whether a model identifier is an unresolved routing placeholder
+// such as "", "auto", "default", "none", or "<prefix>/auto" (e.g. "tsel/auto").
+func isPlaceholderModel(m string) bool {
+	v := strings.ToLower(strings.TrimSpace(m))
+	if v == "" || v == "auto" || v == "default" || v == "none" {
+		return true
+	}
+	return strings.HasSuffix(v, "/auto") || strings.HasSuffix(v, "/default") ||
+		strings.HasSuffix(v, ":auto") || strings.HasSuffix(v, ":default")
+}
+
+// firstConcreteProviderModel returns the provider's DefaultModel if it is concrete (not a placeholder),
+// otherwise the first concrete model from provider.Models().
+func firstConcreteProviderModel(p provider.Provider) string {
+	if p == nil {
+		return ""
+	}
+	if !isPlaceholderModel(p.DefaultModel()) {
+		return strings.TrimSpace(p.DefaultModel())
+	}
+	for _, m := range p.Models() {
+		if !isPlaceholderModel(m) {
+			return strings.TrimSpace(m)
+		}
+	}
+	return ""
+}
+

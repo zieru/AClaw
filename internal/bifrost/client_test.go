@@ -224,3 +224,110 @@ func TestNormalizeBaseURL(t *testing.T) {
 		}
 	}
 }
+
+func TestResolve_PlaceholderAndOmniRouterTselAuto(t *testing.T) {
+	db, err := storage.Open(t.TempDir() + "/resolve_test.db")
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer db.Close()
+
+	// Exact live VPS scenario: Omni Router with default_model="tsel/auto" and concrete models in Models list.
+	omniRec := &storage.ProviderRecord{
+		ID:           "omni",
+		Name:         "Omni Router",
+		Type:         "custom",
+		BaseURL:      "https://omni.example/v1",
+		APIKey:       "omni-key",
+		APIKeys:      []string{"omni-key"},
+		DefaultModel: "tsel/auto",
+		Models:       []string{"gpt-4o-mini", "gpt-4o", "deepseek-chat", "tsel/auto"},
+		IsActive:     true,
+	}
+	if err := db.SaveProvider(omniRec); err != nil {
+		t.Fatalf("save omni provider: %v", err)
+	}
+
+	tselRec := &storage.ProviderRecord{
+		ID:           "tsel",
+		Name:         "tsel",
+		Type:         "custom",
+		BaseURL:      "https://tsel.example/v1",
+		APIKey:       "tsel-key",
+		APIKeys:      []string{"tsel-key"},
+		DefaultModel: "auto",
+		Models:       []string{"gpt-4o", "claude-3-5-sonnet"},
+		IsActive:     true,
+	}
+	if err := db.SaveProvider(tselRec); err != nil {
+		t.Fatalf("save tsel provider: %v", err)
+	}
+
+	acc := NewAccount(db)
+	c := &Client{account: acc, db: db}
+
+	// Case 1: provider="tsel", model="auto" must resolve to first concrete model ("gpt-4o"), never "auto"
+	prov1, model1, _ := c.resolve("tsel", provider.ChatRequest{Model: "auto"})
+	if prov1 != "tsel" || model1 != "gpt-4o" {
+		t.Errorf("Case 1 (tsel/auto): got (%q, %q), want (\"tsel\", \"gpt-4o\")", prov1, model1)
+	}
+
+	// Case 2: provider="Omni Router", model="tsel/auto" (or empty) must resolve to first concrete model ("gpt-4o-mini")
+	prov2, model2, _ := c.resolve("Omni Router", provider.ChatRequest{Model: "tsel/auto"})
+	if prov2 != "Omni Router" || model2 != "gpt-4o-mini" {
+		t.Errorf("Case 2 (Omni Router tsel/auto): got (%q, %q), want (\"Omni Router\", \"gpt-4o-mini\")", prov2, model2)
+	}
+
+	// Case 3: provider="Omni Router", model="" must skip default_model "tsel/auto" and pick "gpt-4o-mini"
+	prov3, model3, _ := c.resolve("Omni Router", provider.ChatRequest{Model: ""})
+	if prov3 != "Omni Router" || model3 != "gpt-4o-mini" {
+		t.Errorf("Case 3 (Omni Router empty): got (%q, %q), want (\"Omni Router\", \"gpt-4o-mini\")", prov3, model3)
+	}
+
+	// Case 4: requested model not in provider's EnabledModels must safely fallback to first concrete model
+	prov4, model4, _ := c.resolve("tsel", provider.ChatRequest{Model: "nonexistent-model"})
+	if prov4 != "tsel" || model4 != "gpt-4o" {
+		t.Errorf("Case 4 (unsupported model): got (%q, %q), want (\"tsel\", \"gpt-4o\")", prov4, model4)
+	}
+
+	// Case 5: Account.GetKeysForProvider filters out placeholder "tsel/auto" and includes valid DefaultModel
+	keys, err := acc.GetKeysForProvider(context.Background(), schemas.ModelProvider("Omni Router"))
+	if err != nil {
+		t.Fatalf("GetKeysForProvider(Omni Router): %v", err)
+	}
+	if len(keys) != 1 {
+		t.Fatalf("expected 1 key, got %d", len(keys))
+	}
+	for _, m := range keys[0].Models {
+		if isPlaceholderModel(m) {
+			t.Errorf("placeholder model %q leaked into Bifrost key whitelist", m)
+		}
+	}
+	if !keys[0].Models.IsAllowed("gpt-4o-mini") || keys[0].Models.IsAllowed("tsel/auto") {
+		t.Errorf("unexpected key whitelist for Omni Router: %v", keys[0].Models)
+	}
+
+	// Case 6: Valid DefaultModel not listed in EnabledModels is still included in key whitelist
+	customRec := &storage.ProviderRecord{
+		ID:           "wz",
+		Name:         "wz",
+		Type:         "custom",
+		BaseURL:      "https://wz.example/v1",
+		APIKey:       "wz-key",
+		APIKeys:      []string{"wz-key"},
+		DefaultModel: "wz/gpt-6-luna",
+		Models:       []string{"wz/gpt-5"},
+		IsActive:     true,
+	}
+	if err := db.SaveProvider(customRec); err != nil {
+		t.Fatalf("save wz provider: %v", err)
+	}
+	wzKeys, err := acc.GetKeysForProvider(context.Background(), schemas.ModelProvider("wz"))
+	if err != nil {
+		t.Fatalf("GetKeysForProvider(wz): %v", err)
+	}
+	if len(wzKeys) != 1 || !wzKeys[0].Models.IsAllowed("wz/gpt-6-luna") || !wzKeys[0].Models.IsAllowed("wz/gpt-5") {
+		t.Errorf("expected wz key whitelist to include both default_model and enabled models, got: %+v", wzKeys)
+	}
+}
+

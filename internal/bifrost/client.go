@@ -532,7 +532,7 @@ func (c *Client) resolve(preferredName string, req provider.ChatRequest) (string
 	}
 
 	// Preferred model fallback (e.g. combo PreferredIfAvailable).
-	if (model == "" || strings.EqualFold(model, "auto") || strings.EqualFold(model, "default")) && preferredModel != "" && !strings.HasPrefix(strings.ToLower(preferredModel), "combo:") {
+	if isPlaceholderModel(model) && !isPlaceholderModel(preferredModel) && !strings.HasPrefix(strings.ToLower(preferredModel), "combo:") {
 		model = preferredModel
 	}
 
@@ -546,7 +546,7 @@ func (c *Client) resolve(preferredName string, req provider.ChatRequest) (string
 		}
 	}
 	// If no provider was requested explicitly, find one that serves the model.
-	if rec == nil && model != "" && !strings.EqualFold(model, "auto") && !strings.EqualFold(model, "default") {
+	if rec == nil && !isPlaceholderModel(model) {
 		if r := c.findProviderForModel(model); r != nil {
 			rec = r
 			provName = string(providerKey(rec))
@@ -560,7 +560,7 @@ func (c *Client) resolve(preferredName string, req provider.ChatRequest) (string
 			}
 			if rec != nil {
 				provName = string(providerKey(rec))
-				if model == "" || strings.EqualFold(model, "auto") || strings.EqualFold(model, "default") {
+				if isPlaceholderModel(model) && !isPlaceholderModel(d.Defaults.DefaultModel) {
 					model = d.Defaults.DefaultModel
 				}
 			}
@@ -579,17 +579,64 @@ func (c *Client) resolve(preferredName string, req provider.ChatRequest) (string
 			}
 		}
 	}
-	if (model == "" || strings.EqualFold(model, "auto") || strings.EqualFold(model, "default")) && rec != nil {
-		model = rec.DefaultModel
+	if rec != nil {
+		if isPlaceholderModel(model) {
+			if fallback := firstConcreteEnabledModel(rec); fallback != "" {
+				model = fallback
+			}
+		} else if !recordSupportsModel(rec, model) {
+			if fallback := firstConcreteEnabledModel(rec); fallback != "" {
+				model = fallback
+			}
+		}
 	}
 
 	return provName, model, nil
 }
 
+func firstConcreteEnabledModel(rec *storage.ProviderRecord) string {
+	if rec == nil {
+		return ""
+	}
+	if !isPlaceholderModel(rec.DefaultModel) {
+		return strings.TrimSpace(rec.DefaultModel)
+	}
+	for _, m := range rec.EnabledModels() {
+		if !isPlaceholderModel(m) {
+			return strings.TrimSpace(m)
+		}
+	}
+	return ""
+}
+
+func recordSupportsModel(rec *storage.ProviderRecord, model string) bool {
+	if rec == nil || isPlaceholderModel(model) {
+		return false
+	}
+	hasConcreteWhitelist := false
+	if !isPlaceholderModel(rec.DefaultModel) {
+		hasConcreteWhitelist = true
+		if strings.EqualFold(strings.TrimSpace(rec.DefaultModel), model) {
+			return true
+		}
+	}
+	for _, m := range rec.EnabledModels() {
+		if isPlaceholderModel(m) {
+			continue
+		}
+		hasConcreteWhitelist = true
+		if strings.EqualFold(strings.TrimSpace(m), model) {
+			return true
+		}
+	}
+	// When no concrete models are configured, GetKeysForProvider uses wildcard "*".
+	return !hasConcreteWhitelist
+}
+
 // findProviderForModel returns the first active provider whose enabled models
 // include the given model (matching default model too).
 func (c *Client) findProviderForModel(model string) *storage.ProviderRecord {
-	if model == "" {
+	if isPlaceholderModel(model) {
 		return nil
 	}
 	recs, err := c.db.ListProviders()
@@ -601,11 +648,11 @@ func (c *Client) findProviderForModel(model string) *storage.ProviderRecord {
 		if !p.IsActive {
 			continue
 		}
-		if strings.EqualFold(p.DefaultModel, model) {
+		if !isPlaceholderModel(p.DefaultModel) && strings.EqualFold(p.DefaultModel, model) {
 			return p
 		}
 		for _, m := range p.EnabledModels() {
-			if strings.EqualFold(m, model) {
+			if !isPlaceholderModel(m) && strings.EqualFold(m, model) {
 				return p
 			}
 		}

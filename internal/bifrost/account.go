@@ -98,10 +98,23 @@ func (a *Account) GetKeysForProvider(ctx context.Context, providerKey schemas.Mo
 		keys = []string{"no-key"}
 	}
 
-	models := rec.EnabledModels()
-	if len(models) == 0 && rec.DefaultModel != "" {
-		models = []string{rec.DefaultModel}
+	var models []string
+	seenModels := make(map[string]bool)
+	addModel := func(m string) {
+		m = strings.TrimSpace(m)
+		if isPlaceholderModel(m) {
+			return
+		}
+		key := strings.ToLower(m)
+		if !seenModels[key] {
+			seenModels[key] = true
+			models = append(models, m)
+		}
 	}
+	for _, m := range rec.EnabledModels() {
+		addModel(m)
+	}
+	addModel(rec.DefaultModel)
 	if len(models) == 0 {
 		models = []string{"*"}
 	}
@@ -116,6 +129,17 @@ func (a *Account) GetKeysForProvider(ctx context.Context, providerKey schemas.Mo
 		})
 	}
 	return out, nil
+}
+
+// isPlaceholderModel reports whether a model identifier is an unresolved routing placeholder
+// such as "", "auto", "default", "none", or "<prefix>/auto" (e.g. "tsel/auto").
+func isPlaceholderModel(m string) bool {
+	v := strings.ToLower(strings.TrimSpace(m))
+	if v == "" || v == "auto" || v == "default" || v == "none" {
+		return true
+	}
+	return strings.HasSuffix(v, "/auto") || strings.HasSuffix(v, "/default") ||
+		strings.HasSuffix(v, ":auto") || strings.HasSuffix(v, ":default")
 }
 
 // GetConfigForProvider returns the provider configuration.

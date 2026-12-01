@@ -582,6 +582,29 @@ func TestSubagentModelInheritanceAndSanitization(t *testing.T) {
 	if mockProv.lastReq.Model != "mock-custom-model" {
 		t.Errorf("Case 4: expected explicit model 'mock-custom-model', got '%s'", mockProv.lastReq.Model)
 	}
+
+	// Case 5: Omni Router provider with default_model="tsel/auto" and concrete models list.
+	// Subagent must prioritize parentProv ("Omni Router") and skip placeholder "tsel/auto" to pick "gpt-4o-mini".
+	omniProv := &mockSubagentProv{
+		name:         "Omni Router",
+		defaultModel: "tsel/auto",
+		models:       []string{"gpt-4o-mini", "gpt-4o", "deepseek-chat", "tsel/auto"},
+	}
+	pm.Register(omniProv, 5)
+	defer pm.Unregister(omniProv.Name())
+
+	ctxOmni := WithActiveModelInfo(context.Background(), "Omni Router", "tsel/auto")
+	_, err = subTool.Execute(ctxOmni, map[string]interface{}{
+		"role":        "analyst",
+		"instruction": "Analisis domain target",
+		"model":       "tsel/auto",
+	})
+	if err != nil {
+		t.Fatalf("unexpected error in Case 5: %v", err)
+	}
+	if omniProv.lastReq.Model != "gpt-4o-mini" {
+		t.Errorf("Case 5: expected Omni Router subagent to skip 'tsel/auto' and pick 'gpt-4o-mini', got '%s'", omniProv.lastReq.Model)
+	}
 }
 
 type mockRateLimitRetryProvider struct {
