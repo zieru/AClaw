@@ -731,9 +731,15 @@ func (m *Manager) GenerateWithFallback(ctx context.Context, preferredName string
 	}
 
 	// When an external router (Bifrost) is attached, delegate the entire routing,
-	// fallback and streaming handling to it.
+	// fallback and streaming handling to it with an idle-based API timeout.
 	if m.router != nil {
-		return m.router.Generate(ctx, preferredName, req)
+		callCtx, callTimer, cancelCall := WithIdleTimeout(ctx, defaultAPITimeout(), "bifrost")
+		defer cancelCall()
+		req.OnProgress = WrapProgressCallback(callTimer, req.OnProgress)
+		if req.Stream && req.StreamCallback != nil {
+			req.StreamCallback = WrapStreamCallback(callTimer, req.StreamCallback)
+		}
+		return m.router.Generate(callCtx, preferredName, req)
 	}
 
 	m.mu.RLock()
@@ -962,16 +968,24 @@ func (m *Manager) GenerateWithFallback(ctx context.Context, preferredName string
 }
 
 func executeProviderCall(ctx context.Context, p Provider, req ChatRequest) (*ChatResponse, error) {
+	callCtx, callTimer, cancelCall := WithIdleTimeout(ctx, defaultAPITimeout(), fmt.Sprintf("provider:%s", p.Name()))
+	defer cancelCall()
+
+	req.OnProgress = WrapProgressCallback(callTimer, req.OnProgress)
+	if req.Stream && req.StreamCallback != nil {
+		req.StreamCallback = WrapStreamCallback(callTimer, req.StreamCallback)
+	}
+
 	var resp *ChatResponse
 	var err error
 	if req.Stream && req.StreamCallback != nil {
 		if sp, ok := p.(StreamingProvider); ok {
-			resp, err = sp.GenerateChatStream(ctx, req)
+			resp, err = sp.GenerateChatStream(callCtx, req)
 		} else {
-			resp, err = p.GenerateChat(ctx, req)
+			resp, err = p.GenerateChat(callCtx, req)
 		}
 	} else {
-		resp, err = p.GenerateChat(ctx, req)
+		resp, err = p.GenerateChat(callCtx, req)
 	}
 	if err == nil && resp != nil {
 		if resp.ProviderName == "" {

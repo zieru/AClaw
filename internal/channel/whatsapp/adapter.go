@@ -18,6 +18,7 @@ import (
 
 	"goassistant/internal/agent"
 	"goassistant/internal/config"
+	"goassistant/internal/provider"
 	"goassistant/internal/storage"
 	"goassistant/internal/tokensaver"
 	"goassistant/internal/util"
@@ -729,8 +730,8 @@ func (a *NativeAdapter) handleMessage(msg *events.Message) {
 		if timeoutSec <= 0 {
 			timeoutSec = 180
 		}
-		ctx, cancel := context.WithTimeout(context.Background(),
-			time.Duration(timeoutSec)*time.Second)
+		ctx, idleTimer, cancel := provider.WithIdleTimeout(context.Background(),
+			time.Duration(timeoutSec)*time.Second, fmt.Sprintf("whatsapp:%s", chatID))
 		a.activeTasks.Store(chatID, cancel)
 		defer func() {
 			a.activeTasks.Delete(chatID)
@@ -774,9 +775,13 @@ func (a *NativeAdapter) handleMessage(msg *events.Message) {
 			AttachedImages: attachedImages,
 			AttachedFileMB: attachedFileMB,
 			OnProgress: func(status string) {
+				idleTimer.OnProgress(status)
 				if a.client != nil && a.client.IsConnected() {
 					_ = a.client.SendChatPresence(context.Background(), chatJID, waTypes.ChatPresenceComposing, waTypes.ChatPresenceMediaText)
 				}
+			},
+			OnStreamChunk: func(chunk provider.StreamChunk) {
+				idleTimer.OnChunk(chunk)
 			},
 		})
 

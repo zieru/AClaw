@@ -34,8 +34,9 @@ type GeminiWebProvider struct {
 	proxy          string
 	pythonBin      string
 	runnerPath     string
-	ipcDir         string
-	onCookieUpdate CookieUpdateCallback
+	ipcDir          string
+	readIdleTimeout time.Duration
+	onCookieUpdate  CookieUpdateCallback
 }
 
 // IPCRequest represents the JSON payload passed to scripts/gemini_web_runner.py
@@ -257,12 +258,98 @@ func (p *GeminiWebProvider) GenerateChatStream(ctx context.Context, req ChatRequ
 		return nil, fmt.Errorf("gagal menjalankan runner python (%s): %w", pyBin, err)
 	}
 
-	// 4. Stream consumer loop: tails outPath incrementally
+	// 4. Stream consumer loop: tails outPath incrementally with idle-based timeout
 	var finalContent strings.Builder
 	var lastEvent *IPCEvent
 	var streamDone bool
 
-	readTimeout := time.After(180 * time.Second)
+	p.mu.Lock()
+	idleDur := p.readIdleTimeout
+	p.mu.Unlock()
+	if idleDur <= 0 {
+		idleDur = 180 * time.Second
+	}
+
+	readTimer := time.NewTimer(idleDur)
+	defer readTimer.Stop()
+	readTimeoutCh := readTimer.C
+	inThinking := false
+	parentIdle := IdleTimerFromContext(ctx)
+
+	stopReadTimer := func() {
+		if !readTimer.Stop() {
+			select {
+			case <-readTimer.C:
+			default:
+			}
+		}
+		readTimeoutCh = nil
+	}
+	resetReadTimer := func() {
+		if !readTimer.Stop() {
+			select {
+			case <-readTimer.C:
+			default:
+			}
+		}
+		readTimer.Reset(idleDur)
+		readTimeoutCh = readTimer.C
+	}
+
+	handleEvent := func(ev IPCEvent) {
+		lastEvent = &ev
+		switch {
+		case ev.Type == "thinking" || (ev.Thinking != "" && ev.Type != "done" && ev.Delta == ""):
+			if !inThinking {
+				inThinking = true
+				stopReadTimer()
+				log.Printf("⏸️ [IdleTimeout:gemini_web] Timer IPC di-pause karena thinking")
+				if parentIdle != nil {
+					parentIdle.Pause("gemini_web_thinking")
+				}
+			} else if parentIdle != nil {
+				parentIdle.Reset("gemini_web_thinking")
+			}
+			if req.Stream && req.StreamCallback != nil && ev.Thinking != "" {
+				req.StreamCallback(StreamChunk{Thinking: ev.Thinking, Done: false})
+			}
+		case ev.Type == "chunk" && ev.Delta != "":
+			if inThinking {
+				inThinking = false
+				resetReadTimer()
+				log.Printf("▶️ [IdleTimeout:gemini_web] Timer IPC di-resume & di-reset ke %v setelah thinking", idleDur)
+				if parentIdle != nil {
+					parentIdle.Resume("gemini_web_content")
+				}
+			} else {
+				resetReadTimer()
+				if parentIdle != nil {
+					parentIdle.Reset("gemini_web_chunk")
+				}
+			}
+			finalContent.WriteString(ev.Delta)
+			if req.Stream && req.StreamCallback != nil {
+				req.StreamCallback(StreamChunk{Content: ev.Delta, Done: false})
+			}
+		case ev.Type == "done":
+			if inThinking {
+				inThinking = false
+				log.Printf("▶️ [IdleTimeout:gemini_web] Timer IPC di-resume (stream done)")
+				if parentIdle != nil {
+					parentIdle.Resume("gemini_web_done")
+				}
+			}
+			streamDone = true
+		default:
+			if !inThinking {
+				resetReadTimer()
+				if parentIdle != nil {
+					parentIdle.Reset("gemini_web_event")
+				}
+			}
+		}
+	}
+
 	ticker := time.NewTicker(20 * time.Millisecond)
 	defer ticker.Stop()
 
@@ -277,22 +364,12 @@ func (p *GeminiWebProvider) GenerateChatStream(ctx context.Context, req ChatRequ
 		case <-ctx.Done():
 			_ = cmd.Process.Kill()
 			return nil, ctx.Err()
-		case <-readTimeout:
+		case <-readTimeoutCh:
 			_ = cmd.Process.Kill()
-			return nil, errors.New("timeout membaca respon dari gemini-web2api File IPC")
+			return nil, fmt.Errorf("timeout membaca respon dari gemini-web2api File IPC (idle %v): %w", idleDur, context.DeadlineExceeded)
 		case procErr := <-procFinished:
 			// Read remaining events from file
-			readRemainingEvents(outPath, &fileOffset, func(ev IPCEvent) {
-				lastEvent = &ev
-				if ev.Type == "chunk" && ev.Delta != "" {
-					finalContent.WriteString(ev.Delta)
-					if req.Stream && req.StreamCallback != nil {
-						req.StreamCallback(StreamChunk{Content: ev.Delta, Done: false})
-					}
-				} else if ev.Type == "done" {
-					streamDone = true
-				}
-			})
+			readRemainingEvents(outPath, &fileOffset, handleEvent)
 
 			if procErr != nil && lastEvent == nil {
 				errMsg := strings.TrimSpace(stderrBuf.String())
@@ -304,17 +381,7 @@ func (p *GeminiWebProvider) GenerateChatStream(ctx context.Context, req ChatRequ
 			streamDone = true
 		case <-ticker.C:
 			// Read incremental new lines from outPath
-			readRemainingEvents(outPath, &fileOffset, func(ev IPCEvent) {
-				lastEvent = &ev
-				if ev.Type == "chunk" && ev.Delta != "" {
-					finalContent.WriteString(ev.Delta)
-					if req.Stream && req.StreamCallback != nil {
-						req.StreamCallback(StreamChunk{Content: ev.Delta, Done: false})
-					}
-				} else if ev.Type == "done" {
-					streamDone = true
-				}
-			})
+			readRemainingEvents(outPath, &fileOffset, handleEvent)
 		}
 	}
 

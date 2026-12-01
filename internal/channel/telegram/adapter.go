@@ -304,7 +304,7 @@ func (a *BotAdapter) executePrompt(c tele.Context, replyTo *tele.Message, userPr
 	if timeoutSec <= 0 {
 		timeoutSec = 180
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(timeoutSec)*time.Second)
+	ctx, idleTimer, cancel := provider.WithIdleTimeout(context.Background(), time.Duration(timeoutSec)*time.Second, fmt.Sprintf("telegram:%d", c.Chat().ID))
 	a.activeTasks.Store(c.Chat().ID, cancel)
 	defer func() {
 		a.activeTasks.Delete(c.Chat().ID)
@@ -325,9 +325,11 @@ func (a *BotAdapter) executePrompt(c tele.Context, replyTo *tele.Message, userPr
 		AttachedFileMB: fileMB,
 		AttachedImages: images,
 		OnProgress: func(status string) {
+			idleTimer.OnProgress(status)
 			onProgressStatus(status)
 		},
 		OnStreamChunk: func(chunk provider.StreamChunk) {
+			idleTimer.OnChunk(chunk)
 			if onStreamChunk != nil {
 				onStreamChunk(chunk)
 			}

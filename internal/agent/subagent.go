@@ -390,7 +390,7 @@ func (s *SubagentTool) executeSingleTask(ctx context.Context, task SubTask, mode
 	var collectedAttachments []string
 	totalTokens := 0
 
-	subCtx, cancel := context.WithTimeout(ctx, timeout)
+	subCtx, subTimer, cancel := provider.WithIdleTimeout(ctx, timeout, fmt.Sprintf("subagent:%s", role))
 	defer cancel()
 
 	for turn := 0; turn < maxTurns; turn++ {
@@ -403,6 +403,16 @@ func (s *SubagentTool) executeSingleTask(ctx context.Context, task SubTask, mode
 			Temperature:     0.5,
 			MaxTokens:       completionMaxTokens,
 			ThinkingEnabled: true,
+			Stream:          true,
+			OnProgress: func(status string) {
+				subTimer.OnProgress(status)
+				if progress != nil {
+					progress(status)
+				}
+			},
+			StreamCallback: func(chunk provider.StreamChunk) {
+				subTimer.OnChunk(chunk)
+			},
 		}
 
 		resp, err := s.providerManager.GenerateWithFallback(subCtx, preferredProv, chatReq)
@@ -444,6 +454,7 @@ func (s *SubagentTool) executeSingleTask(ctx context.Context, task SubTask, mode
 			if tc.Name == "delegate_task" {
 				continue // Guard against recursion
 			}
+			subTimer.Reset("subagent_tool_start")
 			if progress != nil {
 				subToolDesc := DescribeToolCall(tc.Name, tc.Arguments)
 				progress(fmt.Sprintf("Sub-agen @%s 🔍 %s", role, subToolDesc))
@@ -461,6 +472,7 @@ func (s *SubagentTool) executeSingleTask(ctx context.Context, task SubTask, mode
 				BrowserSessionArg(subCtx, tc.Arguments)
 			}
 			toolOut, toolErr := s.toolRegistry.Execute(subCtx, tc.Name, tc.Arguments)
+			subTimer.Reset("subagent_tool_done")
 			if toolErr != nil {
 				toolOut = fmt.Sprintf("Error tool %s: %v", tc.Name, toolErr)
 			} else if strings.Contains(toolOut, "[ATTACH_FILE:") {

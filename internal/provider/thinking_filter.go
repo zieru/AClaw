@@ -45,7 +45,9 @@ func ExtractThinkingTags(text string) (string, string) {
 type StreamingThinkingFilter struct {
 	mu              sync.Mutex
 	onChunk         StreamCallback
+	onThinkingState func(inThinking bool)
 	inThinking      bool
+	nativeThinking  bool
 	buf             strings.Builder
 	thinkingBuilder strings.Builder
 	contentBuilder  strings.Builder
@@ -58,6 +60,42 @@ func NewStreamingThinkingFilter(callback StreamCallback) *StreamingThinkingFilte
 	}
 }
 
+// SetThinkingStateCallback registers a callback invoked whenever the filter enters or exits thinking mode.
+func (f *StreamingThinkingFilter) SetThinkingStateCallback(fn func(inThinking bool)) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.onThinkingState = fn
+}
+
+// BindIdleTimer connects an IdleTimer to this filter so entering thinking pauses the timer
+// and exiting thinking resumes it.
+func (f *StreamingThinkingFilter) BindIdleTimer(timer *IdleTimer) {
+	if timer == nil {
+		return
+	}
+	f.SetThinkingStateCallback(func(inThinking bool) {
+		if inThinking {
+			timer.Pause("thinking_filter_enter")
+		} else {
+			timer.Resume("thinking_filter_exit")
+		}
+	})
+}
+
+// IsThinking reports whether the filter is currently inside a thinking/reasoning block.
+func (f *StreamingThinkingFilter) IsThinking() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.inThinking || f.nativeThinking
+}
+
+func (f *StreamingThinkingFilter) notifyThinkingTransitionLocked(wasThinking bool) {
+	nowThinking := f.inThinking || f.nativeThinking
+	if nowThinking != wasThinking && f.onThinkingState != nil {
+		f.onThinkingState(nowThinking)
+	}
+}
+
 // Feed processes incoming delta content and native reasoning content.
 func (f *StreamingThinkingFilter) Feed(deltaContent, deltaReasoning string) {
 	f.mu.Lock()
@@ -65,6 +103,9 @@ func (f *StreamingThinkingFilter) Feed(deltaContent, deltaReasoning string) {
 
 	// 1. If provider explicitly gave native reasoning content, route directly to Thinking
 	if deltaReasoning != "" {
+		wasThinking := f.inThinking || f.nativeThinking
+		f.nativeThinking = true
+		f.notifyThinkingTransitionLocked(wasThinking)
 		f.thinkingBuilder.WriteString(deltaReasoning)
 		if f.onChunk != nil {
 			f.onChunk(StreamChunk{Thinking: deltaReasoning})
@@ -73,6 +114,14 @@ func (f *StreamingThinkingFilter) Feed(deltaContent, deltaReasoning string) {
 
 	if deltaContent == "" {
 		return
+	}
+
+	// If we were in native reasoning mode and regular content starts arriving without deltaReasoning,
+	// exit native thinking before processing content.
+	if deltaReasoning == "" && f.nativeThinking {
+		wasThinking := f.inThinking || f.nativeThinking
+		f.nativeThinking = false
+		f.notifyThinkingTransitionLocked(wasThinking)
 	}
 
 	f.buf.WriteString(deltaContent)
@@ -108,7 +157,9 @@ func (f *StreamingThinkingFilter) processBuffer() {
 					}
 				}
 				// Enter thinking mode and consume tag
+				wasThinking := f.inThinking || f.nativeThinking
 				f.inThinking = true
+				f.notifyThinkingTransitionLocked(wasThinking)
 				rem := cur[tagIdx+len(foundTag):]
 				f.buf.Reset()
 				f.buf.WriteString(rem)
@@ -160,7 +211,9 @@ func (f *StreamingThinkingFilter) processBuffer() {
 					}
 				}
 				// Exit thinking mode and consume closing tag
+				wasThinking := f.inThinking || f.nativeThinking
 				f.inThinking = false
+				f.notifyThinkingTransitionLocked(wasThinking)
 				rem := cur[tagIdx+len(foundTag):]
 				f.buf.Reset()
 				f.buf.WriteString(rem)
@@ -199,22 +252,25 @@ func (f *StreamingThinkingFilter) Flush() {
 	defer f.mu.Unlock()
 
 	rem := f.buf.String()
-	if rem == "" {
-		return
+	if rem != "" {
+		if f.inThinking {
+			f.thinkingBuilder.WriteString(rem)
+			if f.onChunk != nil {
+				f.onChunk(StreamChunk{Thinking: rem})
+			}
+		} else {
+			f.contentBuilder.WriteString(rem)
+			if f.onChunk != nil {
+				f.onChunk(StreamChunk{Content: rem})
+			}
+		}
+		f.buf.Reset()
 	}
 
-	if f.inThinking {
-		f.thinkingBuilder.WriteString(rem)
-		if f.onChunk != nil {
-			f.onChunk(StreamChunk{Thinking: rem})
-		}
-	} else {
-		f.contentBuilder.WriteString(rem)
-		if f.onChunk != nil {
-			f.onChunk(StreamChunk{Content: rem})
-		}
-	}
-	f.buf.Reset()
+	wasThinking := f.inThinking || f.nativeThinking
+	f.inThinking = false
+	f.nativeThinking = false
+	f.notifyThinkingTransitionLocked(wasThinking)
 }
 
 // Content returns the accumulated clean response content.

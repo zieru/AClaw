@@ -682,7 +682,13 @@ func (o *Orchestrator) ProcessMessage(ctx context.Context, req UserRequest) (res
 		}
 	}
 
+	parentIdleTimer := provider.IdleTimerFromContext(ctx)
+	if parentIdleTimer != nil {
+		req.OnProgress = provider.WrapProgressCallback(parentIdleTimer, req.OnProgress)
+	}
 	tracker := NewProgressTracker(req.OnProgress)
+
+	apiCallMax, retryMax := getOrchestratorTimeouts()
 
 	maxTurns := 8
 	for turn := 0; turn < maxTurns; turn++ {
@@ -728,10 +734,8 @@ func (o *Orchestrator) ProcessMessage(ctx context.Context, req UserRequest) (res
 
 		var genResp *provider.ChatResponse
 		var genErr error
-		attemptTimeout := provider.CalculateAttemptTimeout(ctx, 50*time.Second, 15*time.Second)
-		attemptCtx, cancelAttempt := context.WithTimeout(ctx, attemptTimeout)
-		genResp, genErr = o.providerManager.GenerateWithFallback(attemptCtx, provToCall, chatReq)
-		cancelAttempt()
+		attemptTimeout := provider.CalculateAttemptTimeout(ctx, apiCallMax, 15*time.Second)
+		genResp, genErr = runWithIdleAttempt(ctx, o.providerManager, provToCall, chatReq, attemptTimeout, "orchestrator_attempt")
 
 		if genErr != nil {
 			if errors.Is(ctx.Err(), context.Canceled) || errors.Is(genErr, context.Canceled) {
@@ -779,10 +783,8 @@ func (o *Orchestrator) ProcessMessage(ctx context.Context, req UserRequest) (res
 						return nil, ctx.Err()
 					}
 
-					retryAttemptTimeout := provider.CalculateAttemptTimeout(ctx, 50*time.Second, 10*time.Second)
-					retryCtx, cancelRetry := context.WithTimeout(ctx, retryAttemptTimeout)
-					genResp, genErr = o.providerManager.GenerateWithFallback(retryCtx, provToCall, chatReq)
-					cancelRetry()
+					retryAttemptTimeout := provider.CalculateAttemptTimeout(ctx, retryMax, 10*time.Second)
+					genResp, genErr = runWithIdleAttempt(ctx, o.providerManager, provToCall, chatReq, retryAttemptTimeout, "orchestrator_ratelimit_retry")
 
 					if genErr == nil {
 						break
@@ -831,10 +833,8 @@ func (o *Orchestrator) ProcessMessage(ctx context.Context, req UserRequest) (res
 					StreamCallback:  req.OnStreamChunk,
 				}
 
-				retryAttemptTimeout := provider.CalculateAttemptTimeout(ctx, 50*time.Second, 10*time.Second)
-				retryCtx, cancelRetry := context.WithTimeout(ctx, retryAttemptTimeout)
-				genResp, genErr = o.providerManager.GenerateWithFallback(retryCtx, provToCall, retryChatReq)
-				cancelRetry()
+				retryAttemptTimeout := provider.CalculateAttemptTimeout(ctx, retryMax, 10*time.Second)
+				genResp, genErr = runWithIdleAttempt(ctx, o.providerManager, provToCall, retryChatReq, retryAttemptTimeout, "orchestrator_compaction_retry")
 			}
 
 			// Case C: Stream stalled or transient network error
@@ -845,10 +845,8 @@ func (o *Orchestrator) ProcessMessage(ctx context.Context, req UserRequest) (res
 				case <-ctx.Done():
 					return nil, ctx.Err()
 				}
-				retryAttemptTimeout := provider.CalculateAttemptTimeout(ctx, 50*time.Second, 10*time.Second)
-				retryCtx, cancelRetry := context.WithTimeout(ctx, retryAttemptTimeout)
-				genResp, genErr = o.providerManager.GenerateWithFallback(retryCtx, provToCall, chatReq)
-				cancelRetry()
+				retryAttemptTimeout := provider.CalculateAttemptTimeout(ctx, retryMax, 10*time.Second)
+				genResp, genErr = runWithIdleAttempt(ctx, o.providerManager, provToCall, chatReq, retryAttemptTimeout, "orchestrator_network_retry")
 			}
 
 			if genErr != nil {
@@ -1083,20 +1081,16 @@ func (o *Orchestrator) ProcessMessage(ctx context.Context, req UserRequest) (res
 			StreamCallback:  req.OnStreamChunk,
 		}
 
-		synthTimeout := provider.CalculateAttemptTimeout(ctx, 35*time.Second, 5*time.Second)
-		synthCtx, cancelSynth := context.WithTimeout(ctx, synthTimeout)
-		synthResp, synthErr := o.providerManager.GenerateWithFallback(synthCtx, provToCall, synthReq)
-		cancelSynth()
+		synthTimeout := provider.CalculateAttemptTimeout(ctx, apiCallMax, 5*time.Second)
+		synthResp, synthErr := runWithIdleAttempt(ctx, o.providerManager, provToCall, synthReq, synthTimeout, "orchestrator_synthesis")
 
 		if synthErr != nil && provider.IsRateLimitOrOverload(synthErr) && ctx.Err() == nil {
 			waitDur := provider.ParseRetryAfterDuration(synthErr.Error(), 0, 4*time.Second, 20*time.Second)
 			if provider.CanAffordWait(ctx, waitDur, 5*time.Second) {
 				select {
 				case <-time.After(waitDur):
-					retrySynthTimeout := provider.CalculateAttemptTimeout(ctx, 30*time.Second, 4*time.Second)
-					retrySynthCtx, cancelRetrySynth := context.WithTimeout(ctx, retrySynthTimeout)
-					synthResp, synthErr = o.providerManager.GenerateWithFallback(retrySynthCtx, provToCall, synthReq)
-					cancelRetrySynth()
+					retrySynthTimeout := provider.CalculateAttemptTimeout(ctx, retryMax, 4*time.Second)
+					synthResp, synthErr = runWithIdleAttempt(ctx, o.providerManager, provToCall, synthReq, retrySynthTimeout, "orchestrator_synthesis_retry")
 				case <-ctx.Done():
 				}
 			}
@@ -1518,3 +1512,29 @@ func isUnfinishedTransition(content string) bool {
 
 	return false
 }
+
+func getOrchestratorTimeouts() (apiCall time.Duration, retry time.Duration) {
+	apiCall = 90 * time.Second
+	retry = 120 * time.Second
+	if cfg := config.Get(); cfg != nil {
+		if cfg.Timeouts.APICallSeconds > 0 {
+			apiCall = time.Duration(cfg.Timeouts.APICallSeconds) * time.Second
+		}
+		if cfg.Timeouts.RetrySeconds > 0 {
+			retry = time.Duration(cfg.Timeouts.RetrySeconds) * time.Second
+		}
+	}
+	return apiCall, retry
+}
+
+func runWithIdleAttempt(ctx context.Context, pm *provider.Manager, provToCall string, req provider.ChatRequest, timeout time.Duration, label string) (*provider.ChatResponse, error) {
+	attemptCtx, attemptTimer, cancel := provider.WithIdleTimeout(ctx, timeout, label)
+	defer cancel()
+
+	req.OnProgress = provider.WrapProgressCallback(attemptTimer, req.OnProgress)
+	if req.Stream && req.StreamCallback != nil {
+		req.StreamCallback = provider.WrapStreamCallback(attemptTimer, req.StreamCallback)
+	}
+	return pm.GenerateWithFallback(attemptCtx, provToCall, req)
+}
+

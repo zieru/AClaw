@@ -389,21 +389,35 @@ func (c *Client) stream(ctx *schemas.BifrostContext, bfReq *schemas.BifrostChatR
 		return nil, bifrostToErr(berr)
 	}
 
+	filter := provider.NewStreamingThinkingFilter(req.StreamCallback)
+	if idleTimer := provider.IdleTimerFromContext(ctx); idleTimer != nil {
+		filter.BindIdleTimer(idleTimer)
+	}
+
 	out := &provider.ChatResponse{}
 	var rawArgs map[int]*strings.Builder
 	for {
 		select {
 		case <-ctx.Done():
+			filter.Flush()
+			out.Content = filter.Content()
+			out.Thinking = filter.Thinking()
 			req.StreamCallback(provider.StreamChunk{Done: true})
 			return out, ctx.Err()
 		case chunk, ok := <-chunkCh:
 			if !ok {
+				filter.Flush()
+				out.Content = filter.Content()
+				out.Thinking = filter.Thinking()
 				req.StreamCallback(provider.StreamChunk{Done: true})
 				finalizeToolCalls(out, rawArgs)
 				out.Tries = 1
 				return out, nil
 			}
 			if chunk.BifrostError != nil {
+				filter.Flush()
+				out.Content = filter.Content()
+				out.Thinking = filter.Thinking()
 				req.StreamCallback(provider.StreamChunk{Done: true})
 				finalizeToolCalls(out, rawArgs)
 				return out, bifrostToErr(chunk.BifrostError)
@@ -426,13 +440,15 @@ func (c *Client) stream(ctx *schemas.BifrostContext, bfReq *schemas.BifrostChatR
 				ch := r.Choices[0]
 				if ch.ChatStreamResponseChoice != nil && ch.ChatStreamResponseChoice.Delta != nil {
 					d := ch.ChatStreamResponseChoice.Delta
+					var deltaContent, deltaReasoning string
 					if d.Content != nil {
-						out.Content += *d.Content
-						req.StreamCallback(provider.StreamChunk{Content: *d.Content})
+						deltaContent = *d.Content
 					}
 					if d.Reasoning != nil {
-						out.Thinking += *d.Reasoning
-						req.StreamCallback(provider.StreamChunk{Thinking: *d.Reasoning})
+						deltaReasoning = *d.Reasoning
+					}
+					if deltaContent != "" || deltaReasoning != "" {
+						filter.Feed(deltaContent, deltaReasoning)
 					}
 					mergeToolCallDelta(out, d, &rawArgs)
 				}
