@@ -52,9 +52,24 @@ func NewApprovalManager(bot BotAPI, db *storage.DB, channelID string) *ApprovalM
 	}
 }
 
+// CardTarget lets the approval card reuse an existing message (e.g. the progress
+// placeholder) instead of sending a separate message below it. Pause/Resume freeze
+// progress updates while the confirmation card is shown.
+type CardTarget struct {
+	Msg    *tele.Message
+	Pause  func()
+	Resume func()
+}
+
 // ForUser returns a tools.ApprovalPrompter bound to a specific chat and user.
 func (m *ApprovalManager) ForUser(chatID, userID int64) tools.ApprovalPrompter {
 	return &userApprovalPrompter{m: m, chatID: chatID, userID: userID}
+}
+
+// ForUserWithCard returns a prompter that renders the confirmation card into an
+// existing message (progress placeholder) via the given CardTarget.
+func (m *ApprovalManager) ForUserWithCard(chatID, userID int64, card *CardTarget) tools.ApprovalPrompter {
+	return &userApprovalPrompter{m: m, chatID: chatID, userID: userID, card: card}
 }
 
 // ClearForUser removes all persistent "selalu izinkan" rules for this user in this chat.
@@ -69,13 +84,14 @@ type userApprovalPrompter struct {
 	m      *ApprovalManager
 	chatID int64
 	userID int64
+	card   *CardTarget
 }
 
 func (u *userApprovalPrompter) PromptApproval(ctx context.Context, req tools.ApprovalRequest) (tools.ApprovalDecision, error) {
-	return u.m.promptApproval(ctx, u.chatID, u.userID, req)
+	return u.m.promptApproval(ctx, u.chatID, u.userID, u.card, req)
 }
 
-func (m *ApprovalManager) promptApproval(ctx context.Context, chatID, userID int64, req tools.ApprovalRequest) (tools.ApprovalDecision, error) {
+func (m *ApprovalManager) promptApproval(ctx context.Context, chatID, userID int64, target *CardTarget, req tools.ApprovalRequest) (tools.ApprovalDecision, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -130,7 +146,32 @@ func (m *ApprovalManager) promptApproval(ctx context.Context, chatID, userID int
 	m.pending[id] = p
 	m.mu.Unlock()
 
-	msg, err := m.bot.Send(&tele.Chat{ID: chatID}, baseTxt, tele.ModeHTML, menu)
+	var msg *tele.Message
+	var err error
+	paused := false
+	if target != nil && target.Msg != nil {
+		if target.Pause != nil {
+			target.Pause()
+		}
+		paused = true
+		defer func() {
+			if paused && target.Resume != nil {
+				target.Resume()
+			}
+		}()
+		msg, err = m.bot.Edit(target.Msg, baseTxt, tele.ModeHTML, menu)
+		if err != nil {
+			// Existing message might be gone; resume progress and fall back to a new card.
+			log.Printf("⚠️ [Approval] Gagal memakai pesan progress sebagai kartu, kirim pesan baru: %v", err)
+			if target.Resume != nil {
+				target.Resume()
+			}
+			paused = false
+			msg, err = m.bot.Send(&tele.Chat{ID: chatID}, baseTxt, tele.ModeHTML, menu)
+		}
+	} else {
+		msg, err = m.bot.Send(&tele.Chat{ID: chatID}, baseTxt, tele.ModeHTML, menu)
+	}
 	if err != nil {
 		m.removePending(id)
 		return tools.ApprovalDenied, fmt.Errorf("gagal mengirim kartu konfirmasi: %w", err)

@@ -9,6 +9,7 @@ import (
 
 	"goassistant/internal/storage"
 	"goassistant/internal/tools"
+	tele "gopkg.in/telebot.v3"
 )
 
 func TestApprovalManagerTimeout(t *testing.T) {
@@ -35,6 +36,39 @@ func TestApprovalManagerTimeout(t *testing.T) {
 	}
 	if len(bot.editedIDs) == 0 {
 		t.Fatalf("expected card to be edited on timeout")
+	}
+}
+
+func TestApprovalManagerUsesCardTarget(t *testing.T) {
+	bot := newMockBot()
+	am := NewApprovalManager(bot, nil, "test-chan")
+	am.timeout = 80 * time.Millisecond
+
+	paused, resumed := 0, 0
+	placeholder := &tele.Message{ID: 77, Chat: &tele.Chat{ID: 1001}}
+	p := am.ForUserWithCard(1001, 2002, &CardTarget{
+		Msg:    placeholder,
+		Pause:  func() { paused++ },
+		Resume: func() { resumed++ },
+	})
+	dec, err := p.PromptApproval(context.Background(), tools.ApprovalRequest{
+		Tool:     "bash_exec",
+		Action:   "Penghapusan file/folder",
+		Detail:   "rm -Rf /tmp/x",
+		Risk:     "tinggi",
+		ArgsHash: "abc123",
+	})
+	if dec != tools.ApprovalDenied || err == nil {
+		t.Fatalf("expected denied timeout, got dec=%v err=%v", dec, err)
+	}
+	if len(bot.sentMsgs) != 0 {
+		t.Fatalf("card target must reuse the placeholder, not send a new message")
+	}
+	if paused != 1 || resumed != 1 {
+		t.Fatalf("expected progress paused and resumed once, got paused=%d resumed=%d", paused, resumed)
+	}
+	if len(bot.editedIDs) < 2 || bot.editedIDs[0] != 77 {
+		t.Fatalf("expected placeholder to be edited into card and status, edited=%v", bot.editedIDs)
 	}
 }
 

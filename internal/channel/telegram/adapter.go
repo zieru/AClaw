@@ -350,11 +350,12 @@ func (a *BotAdapter) executePrompt(c tele.Context, replyTo *tele.Message, userPr
 	var onProgressStatus func(string)
 	var onStreamChunk func(provider.StreamChunk)
 	var getStreamThinking func() string
+	var pauseProgress, resumeProgress func()
 
 	if policy.StreamingEnabled {
-		stopUpdater, onProgressStatus, onStreamChunk, getStreamThinking = createProgressiveThinkingManager(a.bot, thinkingMsg, "🤔 <i>Sedang berpikir...</i>")
+		stopUpdater, onProgressStatus, onStreamChunk, getStreamThinking, pauseProgress, resumeProgress = createProgressiveThinkingManager(a.bot, thinkingMsg, "🤔 <i>Sedang berpikir...</i>")
 	} else {
-		stopUpdater, onProgressStatus, _, getStreamThinking = createProgressiveThinkingManager(a.bot, thinkingMsg, "🤔 <i>Sedang memproses respon...</i>")
+		stopUpdater, onProgressStatus, _, getStreamThinking, pauseProgress, resumeProgress = createProgressiveThinkingManager(a.bot, thinkingMsg, "🤔 <i>Sedang memproses respon...</i>")
 		onStreamChunk = nil
 	}
 	defer stopUpdater()
@@ -373,7 +374,11 @@ func (a *BotAdapter) executePrompt(c tele.Context, replyTo *tele.Message, userPr
 	prompter := a.promptManager.ForUser(c.Chat().ID, c.Sender().ID)
 	ctx = tools.WithPasswordPrompter(ctx, prompter)
 	if a.approvalManager != nil {
-		ctx = tools.WithApprovalPrompter(ctx, a.approvalManager.ForUser(c.Chat().ID, c.Sender().ID))
+		var card *tgprompt.CardTarget
+		if thinkingMsg != nil {
+			card = &tgprompt.CardTarget{Msg: thinkingMsg, Pause: pauseProgress, Resume: resumeProgress}
+		}
+		ctx = tools.WithApprovalPrompter(ctx, a.approvalManager.ForUserWithCard(c.Chat().ID, c.Sender().ID, card))
 	}
 
 	resp, err := a.orchestrator.ProcessMessage(ctx, agent.UserRequest{
@@ -468,9 +473,9 @@ func (a *BotAdapter) handleRetry(c tele.Context) error {
 	return a.executePrompt(c, c.Message(), lastPrompt, nil, 0)
 }
 
-func createProgressiveThinkingManager(bot *tele.Bot, targetMsg *tele.Message, initialPrefix string) (stopFunc func(), updateStatus func(string), onChunk func(chunk provider.StreamChunk), getThinking func() string) {
+func createProgressiveThinkingManager(bot *tele.Bot, targetMsg *tele.Message, initialPrefix string) (stopFunc func(), updateStatus func(string), onChunk func(chunk provider.StreamChunk), getThinking func() string, pause func(), resume func()) {
 	if targetMsg == nil {
-		return func() {}, func(string) {}, func(provider.StreamChunk) {}, func() string { return "" }
+		return func() {}, func(string) {}, func(provider.StreamChunk) {}, func() string { return "" }, func() {}, func() {}
 	}
 
 	cancelMenu := &tele.ReplyMarkup{}
@@ -483,6 +488,7 @@ func createProgressiveThinkingManager(bot *tele.Bot, targetMsg *tele.Message, in
 	customStatus := ""
 	lastSentText := ""
 	stopped := false
+	paused := false
 	doneChan := make(chan struct{})
 	startTime := time.Now()
 	var floodWaitUntil time.Time
@@ -490,6 +496,22 @@ func createProgressiveThinkingManager(bot *tele.Bot, targetMsg *tele.Message, in
 	updateStatus = func(status string) {
 		mu.Lock()
 		customStatus = status
+		mu.Unlock()
+	}
+
+	pause = func() {
+		mu.Lock()
+		paused = true
+		mu.Unlock()
+	}
+
+	resume = func() {
+		mu.Lock()
+		paused = false
+		// Exclude confirmation wait time from the elapsed counter and force the next
+		// tick to redraw the progress text (the message currently holds the card).
+		startTime = time.Now()
+		lastSentText = ""
 		mu.Unlock()
 	}
 
@@ -529,6 +551,10 @@ func createProgressiveThinkingManager(bot *tele.Bot, targetMsg *tele.Message, in
 				if stopped {
 					mu.Unlock()
 					return
+				}
+				if paused {
+					mu.Unlock()
+					continue
 				}
 				if time.Now().Before(floodWaitUntil) {
 					mu.Unlock()
@@ -606,7 +632,7 @@ func createProgressiveThinkingManager(bot *tele.Bot, targetMsg *tele.Message, in
 		return strings.TrimSpace(thinkingBuf.String())
 	}
 
-	return stopFunc, updateStatus, onChunk, getThinking
+	return stopFunc, updateStatus, onChunk, getThinking, pause, resume
 }
 
 func (a *BotAdapter) handleNew(c tele.Context) error {
