@@ -170,3 +170,39 @@ func TestTelegramMemorySubmenus(t *testing.T) {
 		t.Fatalf("expected at least 1 row in model picker markup")
 	}
 }
+
+func TestSplitMessageKeepsThinkingBlockIntact(t *testing.T) {
+	answer := strings.Repeat("Ini adalah paragraf jawaban yang cukup panjang. ", 10)
+	text := answer + "\n\n💭 <b>Proses Berpikir:</b>\n<blockquote expandable>rahasia thinking</blockquote>"
+	chunks := splitMessage(text, 400)
+	if len(chunks) < 2 {
+		t.Fatalf("expected multiple chunks, got %d", len(chunks))
+	}
+	// Thinking label + blockquote harus berada di chunk yang sama.
+	last := chunks[len(chunks)-1]
+	if !strings.Contains(last, "💭 <b>Proses Berpikir:</b>") || !strings.Contains(last, "<blockquote expandable>") {
+		t.Fatalf("thinking label/block should stay together, got last chunk: %q", last)
+	}
+	for i, ch := range chunks {
+		if len(ch) > 400 {
+			t.Errorf("chunk %d exceeds max length: %d", i, len(ch))
+		}
+	}
+}
+
+func TestSplitMessageNaturalPrefersParagraph(t *testing.T) {
+	var sb strings.Builder
+	for i := 0; i < 5; i++ {
+		sb.WriteString(strings.Repeat("a", 80))
+		sb.WriteString("\n\n")
+	}
+	chunks := splitMessageNatural(strings.TrimSpace(sb.String()), 200)
+	if len(chunks) < 2 {
+		t.Fatalf("expected multiple chunks, got %d", len(chunks))
+	}
+	for _, ch := range chunks {
+		if len(ch) > 200 {
+			t.Errorf("chunk exceeds max length: %d", len(ch))
+		}
+	}
+}

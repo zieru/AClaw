@@ -156,6 +156,9 @@ func (a *BotAdapter) registerHandlers() {
 			_ = c.Respond(&tele.CallbackResponse{Text: "✨ Mereset sesi percakapan..."})
 			return a.handleNew(c)
 		}
+		if strings.HasPrefix(data, "act_") {
+			return a.handleActionCallback(c, data)
+		}
 		if strings.HasPrefix(data, "opt_") {
 			return a.handleOptionCallback(c, data)
 		}
@@ -270,8 +273,55 @@ func isTextExt(ext string) bool {
 	}
 }
 
-func (a *BotAdapter) executePrompt(c tele.Context, replyTo *tele.Message, userPrompt string, images []string, fileMB float64) error {
+// pendingOption represents an inline option button payload with an expiry.
+type pendingOption struct {
+	Prompt  string
+	Expires time.Time
+}
+
+const pendingOptionTTL = 24 * time.Hour
+
+// setReaction sets (or replaces) a bot reaction emoji on a message. Errors are non-fatal.
+func (a *BotAdapter) setReaction(chat *tele.Chat, msg *tele.Message, emoji string) {
+	if a.bot == nil || chat == nil || msg == nil || emoji == "" {
+		return
+	}
+	opt := tele.ReactionOptions{Reactions: []tele.Reaction{{Type: "emoji", Emoji: emoji}}}
+	_ = a.bot.React(chat, msg, opt)
+}
+
+// startTypingLoop keeps the Telegram "typing…" indicator alive until the returned stop func is called.
+func startTypingLoop(c tele.Context) func() {
+	stop := make(chan struct{})
+	var once sync.Once
 	_ = c.Notify(tele.Typing)
+	go func() {
+		ticker := time.NewTicker(4 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-ticker.C:
+				_ = c.Notify(tele.Typing)
+			}
+		}
+	}()
+	return func() { once.Do(func() { close(stop) }) }
+}
+
+func (a *BotAdapter) executePrompt(c tele.Context, replyTo *tele.Message, userPrompt string, images []string, fileMB float64) error {
+	isCallback := c.Callback() != nil
+	userMsg := c.Message()
+	chat := c.Chat()
+
+	// React 👀 on the user's message while processing (only for direct user messages).
+	if !isCallback && userMsg != nil {
+		a.setReaction(chat, userMsg, "👀")
+	}
+	stopTyping := startTypingLoop(c)
+	defer stopTyping()
+
 	cancelMenu := &tele.ReplyMarkup{}
 	cancelBtn := cancelMenu.Data("🛑 Batalkan", "cancel_task")
 	cancelMenu.Inline(cancelMenu.Row(cancelBtn))
@@ -337,10 +387,14 @@ func (a *BotAdapter) executePrompt(c tele.Context, replyTo *tele.Message, userPr
 	})
 
 	stopUpdater()
+	stopTyping()
 
 	if err != nil {
 		log.Printf("⚠️ [Telegram Bot] Request gagal/timeout (Chat: %d, User: %s, Prompt: %q): %v",
 			c.Chat().ID, c.Sender().Username, userPrompt, err)
+		if !isCallback && userMsg != nil {
+			a.setReaction(chat, userMsg, "❌")
+		}
 		if errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
 			text := "🛑 <b>PROSES DIBATALKAN</b>\n\nRespon AI berhasil dihentikan atas permintaan pengguna."
 			if thinkingMsg != nil {
@@ -371,10 +425,16 @@ func (a *BotAdapter) executePrompt(c tele.Context, replyTo *tele.Message, userPr
 	if streamThink == "" && resp != nil {
 		streamThink = strings.TrimSpace(resp.ThinkingContent)
 	}
-	// Pastikan hasil stream thinking tidak dihapus dari tampilan pesan Telegram dan tidak dibungkus dalam code
+	if !isCallback && userMsg != nil {
+		a.setReaction(chat, userMsg, "✅")
+	}
+
+	// Tampilkan thinking secara terpisah di bawah jawaban (collapsed), agar jawaban utama mengalir bersih.
 	if streamThink != "" && !strings.Contains(finalText, "Proses Berpikir") {
 		cleanThink := tgformat.CleanThinkingForTelegram(streamThink)
-		finalText = fmt.Sprintf("💭 <b>Proses Berpikir:</b>\n<blockquote expandable>%s</blockquote>\n\n%s", cleanThink, finalText)
+		if cleanThink != "" {
+			finalText = fmt.Sprintf("%s\n\n💭 <b>Proses Berpikir:</b>\n<blockquote expandable>%s</blockquote>", finalText, cleanThink)
+		}
 	}
 
 	return a.sendOrEditResponse(c, thinkingMsg, finalText, resp.MediaFiles)
@@ -470,25 +530,12 @@ func createProgressiveThinkingManager(bot *tele.Bot, targetMsg *tele.Message, in
 
 				var text string
 				if curContent != "" {
-					// Final answer is actively streaming
-					if curThinking != "" {
-						previewThink := tgformat.CleanThinkingForTelegram(curThinking)
-						if len(previewThink) > 1200 {
-							previewThink = previewThink[:1200] + "..."
-						}
-						previewContent := curContent
-						if len(previewContent) > 2200 {
-							previewContent = previewContent[len(previewContent)-2200:]
-						}
-						formattedContent := tgformat.MarkdownToTelegramHTML(previewContent)
-						text = fmt.Sprintf("💭 <b>Proses Berpikir:</b>\n<blockquote expandable>%s</blockquote>\n\n%s ▌", html.EscapeString(previewThink), formattedContent)
-					} else {
-						previewContent := curContent
-						if len(previewContent) > 3800 {
-							previewContent = previewContent[len(previewContent)-3800:]
-						}
-						text = tgformat.MarkdownToTelegramHTML(previewContent) + " ▌"
+					// Final answer is actively streaming: tampilkan jawaban bersih tanpa blok thinking.
+					previewContent := curContent
+					if len(previewContent) > 3800 {
+						previewContent = previewContent[len(previewContent)-3800:]
 					}
+					text = tgformat.MarkdownToTelegramHTML(previewContent) + " ▌"
 				} else if status != "" {
 					// Tool execution / planning / checklist in progress
 					if curThinking != "" {
@@ -2137,14 +2184,47 @@ func (a *BotAdapter) handleOptionCallback(c tele.Context, data string) error {
 	if !ok {
 		return c.Respond(&tele.CallbackResponse{Text: "⚠️ Pilihan sudah kadaluarsa atau tidak ditemukan."})
 	}
-	optPrompt, _ := val.(string)
+	opt, ok := val.(pendingOption)
+	if !ok || opt.Prompt == "" || time.Now().After(opt.Expires) {
+		a.pendingOptions.Delete(optKey)
+		return c.Respond(&tele.CallbackResponse{Text: "⚠️ Pilihan sudah kadaluarsa atau tidak ditemukan."})
+	}
+	optPrompt := opt.Prompt
 	_ = c.Respond(&tele.CallbackResponse{Text: "✅ Dipilih: " + optPrompt})
 
-	// Tampilkan pilihan pengguna di chat
-	chosenMsg, _ := a.bot.Send(c.Chat(), fmt.Sprintf("👉 <b>%s</b>", html.EscapeString(optPrompt)), tele.ModeHTML)
+	// Hapus tombol dari pesan agar tampilan bersih, lalu jalankan permintaan tanpa pesan "👉" terpisah.
+	if c.Message() != nil {
+		_, _ = c.Bot().EditReplyMarkup(c.Message(), &tele.ReplyMarkup{})
+	}
 
 	// Jalankan permintaan AI berdasarkan opsi yang dipilih
-	return a.executePrompt(c, chosenMsg, optPrompt, nil, 0)
+	return a.executePrompt(c, c.Message(), optPrompt, nil, 0)
+}
+
+// handleActionCallback handles stateful quick-action buttons attached to every final response.
+func (a *BotAdapter) handleActionCallback(c tele.Context, data string) error {
+	chatID := strconv.FormatInt(c.Chat().ID, 10)
+	userID := strconv.FormatInt(c.Sender().ID, 10)
+	lastPrompt := a.orchestrator.GetLastPrompt(a.channelID, chatID, userID)
+
+	var prompt string
+	switch data {
+	case "act_retry":
+		prompt = lastPrompt
+	case "act_shorten":
+		prompt = "Ringkas ulang jawaban terakhirmu menjadi jauh lebih singkat, padat, dan hanya berisi poin-poin terpenting."
+	case "act_continue":
+		prompt = "Lanjutkan penjelasan atau langkah berikutnya dari jawaban terakhirmu secara relevan dan ringkas."
+	}
+	if strings.TrimSpace(prompt) == "" {
+		return c.Respond(&tele.CallbackResponse{Text: "⚠️ Tidak ada percakapan sebelumnya untuk ditindaklanjuti."})
+	}
+
+	_ = c.Respond(&tele.CallbackResponse{Text: "⏳ Memproses..."})
+	if c.Message() != nil {
+		_, _ = c.Bot().EditReplyMarkup(c.Message(), &tele.ReplyMarkup{})
+	}
+	return a.executePrompt(c, c.Message(), prompt, nil, 0)
 }
 
 func (a *BotAdapter) sendOrEditResponse(c tele.Context, thinkingMsg *tele.Message, text string, mediaFiles []agent.MediaAttachment) error {
@@ -2152,16 +2232,19 @@ func (a *BotAdapter) sendOrEditResponse(c tele.Context, thinkingMsg *tele.Messag
 		text = "(Tidak ada respon dari model)"
 	}
 
-	var menu *tele.ReplyMarkup
+	menu := &tele.ReplyMarkup{}
+	var rows []tele.Row
 	cleanText, options := extractInteractiveOptions(text)
 	if len(options) > 0 {
 		text = cleanText
-		menu = &tele.ReplyMarkup{}
-		var rows []tele.Row
 		var currentRow []tele.Btn
 
 		count := 0
 		a.pendingOptions.Range(func(k, v interface{}) bool {
+			if po, ok := v.(pendingOption); ok && time.Now().After(po.Expires) {
+				a.pendingOptions.Delete(k)
+				return true
+			}
 			count++
 			return true
 		})
@@ -2171,7 +2254,7 @@ func (a *BotAdapter) sendOrEditResponse(c tele.Context, thinkingMsg *tele.Messag
 
 		for i, opt := range options {
 			optKey := fmt.Sprintf("%d_%d", time.Now().UnixNano()%10000000, i)
-			a.pendingOptions.Store(optKey, opt)
+			a.pendingOptions.Store(optKey, pendingOption{Prompt: opt, Expires: time.Now().Add(pendingOptionTTL)})
 
 			btnLabel := opt
 			if len(btnLabel) > 35 {
@@ -2194,12 +2277,16 @@ func (a *BotAdapter) sendOrEditResponse(c tele.Context, thinkingMsg *tele.Messag
 		if len(currentRow) > 0 {
 			rows = append(rows, menu.Row(currentRow...))
 		}
-		if len(rows) > 0 {
-			menu.Inline(rows...)
-		} else {
-			menu = nil
-		}
 	}
+
+	// Baris aksi cepat stateful untuk setiap jawaban akhir.
+	actionRow := menu.Row(
+		menu.Data("🔄 Ulangi", "act_retry"),
+		menu.Data("✂️ Lebih Singkat", "act_shorten"),
+		menu.Data("➡️ Lanjut", "act_continue"),
+	)
+	rows = append(rows, actionRow)
+	menu.Inline(rows...)
 
 	chunks := splitMessage(text, 4000)
 	if len(chunks) > 0 {
@@ -2307,58 +2394,79 @@ func splitMessage(text string, maxLen int) []string {
 		return []string{text}
 	}
 
-	// Check if text starts with an expandable blockquote (e.g. thinking block)
 	bqStart := "<blockquote expandable>"
 	bqEnd := "</blockquote>"
-	if strings.Contains(text, bqStart) && strings.Contains(text, bqEnd) {
-		startIdx := strings.Index(text, bqStart)
-		endIdx := strings.Index(text, bqEnd)
-		if startIdx < endIdx {
-			blockPrefix := text[:startIdx] // e.g. "💭 <b>Proses Berpikir:</b>\n"
-			blockContent := text[startIdx+len(bqStart) : endIdx]
-			afterBlock := strings.TrimSpace(text[endIdx+len(bqEnd):])
+	startIdx := strings.Index(text, bqStart)
+	endIdx := strings.Index(text, bqEnd)
+	if startIdx >= 0 && endIdx > startIdx {
+		before := strings.TrimSpace(text[:startIdx])
+		blockContent := text[startIdx+len(bqStart) : endIdx]
+		after := strings.TrimSpace(text[endIdx+len(bqEnd):])
 
-			// If the blockquote alone is longer than maxLen - 200, cap blockContent
-			maxBlockContent := maxLen - len(blockPrefix) - len(bqStart) - len(bqEnd) - 50
-			if maxBlockContent > 500 && len(blockContent) > maxBlockContent {
-				blockContent = blockContent[:maxBlockContent] + "..."
-			}
-
-			fullBlock := fmt.Sprintf("%s%s%s%s", blockPrefix, bqStart, blockContent, bqEnd)
-
-			// If full block + afterBlock fits within maxLen, keep them together in one message!
-			if len(fullBlock)+2+len(afterBlock) <= maxLen {
-				return []string{fullBlock + "\n\n" + afterBlock}
-			}
-
-			// Otherwise, chunk 0 is the full blockquote, and remaining chunks are afterBlock
-			var chunks []string
-			chunks = append(chunks, fullBlock)
-			if afterBlock != "" {
-				restChunks := splitMessageSimple(afterBlock, maxLen)
-				chunks = append(chunks, restChunks...)
-			}
-			return chunks
+		// Jika label thinking tepat sebelum blockquote, pindahkan bersama blok agar tidak terpisah.
+		label := ""
+		const thinkLabel = "💭 <b>Proses Berpikir:</b>"
+		if strings.HasSuffix(before, thinkLabel) {
+			before = strings.TrimSpace(strings.TrimSuffix(before, thinkLabel))
+			label = thinkLabel + "\n"
 		}
+
+		maxBlockContent := maxLen - len(label) - len(bqStart) - len(bqEnd) - 50
+		if maxBlockContent < 300 {
+			maxBlockContent = maxLen / 2
+		}
+		if len(blockContent) > maxBlockContent {
+			blockContent = blockContent[:maxBlockContent] + "..."
+		}
+		block := label + bqStart + blockContent + bqEnd
+
+		var chunks []string
+		if before != "" {
+			chunks = splitMessageNatural(before, maxLen)
+			// Gabungkan blok thinking ke chunk terakhir jawaban bila masih muat.
+			last := len(chunks) - 1
+			if last >= 0 && len(chunks[last])+2+len(block) <= maxLen {
+				chunks[last] += "\n\n" + block
+				block = ""
+			}
+		}
+		if block != "" {
+			chunks = append(chunks, block)
+		}
+		if after != "" {
+			chunks = append(chunks, splitMessageNatural(after, maxLen)...)
+		}
+		return chunks
 	}
 
-	return splitMessageSimple(text, maxLen)
+	return splitMessageNatural(text, maxLen)
 }
 
-func splitMessageSimple(text string, maxLen int) []string {
+// splitMessageNatural splits long text preferring paragraph breaks, then line breaks,
+// so chunks stay readable instead of cutting mid-sentence.
+func splitMessageNatural(text string, maxLen int) []string {
+	text = strings.TrimSpace(text)
 	var chunks []string
 	for len(text) > 0 {
 		if len(text) <= maxLen {
 			chunks = append(chunks, text)
 			break
 		}
-		chunkSize := maxLen
-		lastNL := strings.LastIndex(text[:chunkSize], "\n")
-		if lastNL > maxLen/2 {
-			chunkSize = lastNL
+		window := text[:maxLen]
+		cut := -1
+		// Prefer a paragraph break in the second half of the window.
+		if idx := strings.LastIndex(window, "\n\n"); idx > maxLen/2 {
+			cut = idx
+		} else if idx := strings.LastIndex(window, "\n"); idx > maxLen/2 {
+			cut = idx
+		} else if idx := strings.LastIndex(window, ". "); idx > maxLen/2 {
+			cut = idx + 1
 		}
-		chunks = append(chunks, text[:chunkSize])
-		text = strings.TrimPrefix(text[chunkSize:], "\n")
+		if cut <= 0 {
+			cut = maxLen
+		}
+		chunks = append(chunks, strings.TrimSpace(text[:cut]))
+		text = strings.TrimSpace(text[cut:])
 	}
 	return chunks
 }
