@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"html"
 	"log"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -26,6 +27,7 @@ type pendingApproval struct {
 	req     tools.ApprovalRequest
 	baseTxt string
 	msg     *tele.Message
+	shared  bool // card rendered in the shared progress placeholder (not a standalone message)
 	result  chan tools.ApprovalDecision
 }
 
@@ -149,6 +151,7 @@ func (m *ApprovalManager) promptApproval(ctx context.Context, chatID, userID int
 	var msg *tele.Message
 	var err error
 	paused := false
+	sharedCard := false
 	if target != nil && target.Msg != nil {
 		if target.Pause != nil {
 			target.Pause()
@@ -156,6 +159,7 @@ func (m *ApprovalManager) promptApproval(ctx context.Context, chatID, userID int
 		paused = true
 		defer func() {
 			if paused && target.Resume != nil {
+				// Resume immediately redraws the progress message (card disappears).
 				target.Resume()
 			}
 		}()
@@ -168,6 +172,8 @@ func (m *ApprovalManager) promptApproval(ctx context.Context, chatID, userID int
 			}
 			paused = false
 			msg, err = m.bot.Send(&tele.Chat{ID: chatID}, baseTxt, tele.ModeHTML, menu)
+		} else {
+			sharedCard = true
 		}
 	} else {
 		msg, err = m.bot.Send(&tele.Chat{ID: chatID}, baseTxt, tele.ModeHTML, menu)
@@ -179,6 +185,7 @@ func (m *ApprovalManager) promptApproval(ctx context.Context, chatID, userID int
 	m.mu.Lock()
 	if cur, ok := m.pending[id]; ok {
 		cur.msg = msg
+		cur.shared = sharedCard
 	}
 	m.mu.Unlock()
 
@@ -190,12 +197,12 @@ func (m *ApprovalManager) promptApproval(ctx context.Context, chatID, userID int
 		return dec, nil
 	case <-ctx.Done():
 		if m.removePending(id) {
-			m.editCard(p, "⏰ <b>Dibatalkan</b> — proses dihentikan pengguna.")
+			m.clearCard(p)
 		}
 		return tools.ApprovalDenied, ctx.Err()
 	case <-timer.C:
 		if m.removePending(id) {
-			m.editCard(p, "⏰ <b>Kedaluwarsa</b> — aksi dibatalkan otomatis.")
+			m.clearCard(p)
 		}
 		return tools.ApprovalDenied, fmt.Errorf("waktu konfirmasi habis")
 	}
@@ -211,12 +218,20 @@ func (m *ApprovalManager) removePending(id string) bool {
 	return true
 }
 
-func (m *ApprovalManager) editCard(p *pendingApproval, status string) {
-	if p == nil || p.msg == nil {
+// clearCard removes a standalone approval card once it is resolved (confirmed,
+// denied, cancelled or expired) so the chat stays focused on the running task.
+// Shared cards live in the progress message, which is redrawn by Resume instead.
+func (m *ApprovalManager) clearCard(p *pendingApproval) {
+	if p == nil || p.msg == nil || p.shared {
 		return
 	}
-	text := p.baseTxt + "\n\n" + status
-	_, _ = m.bot.Edit(p.msg, text, tele.ModeHTML, &tele.ReplyMarkup{})
+	_ = m.bot.Delete(p.msg)
+}
+
+var reApprovalHTMLTags = regexp.MustCompile(`<[^>]+>`)
+
+func plainApprovalText(s string) string {
+	return strings.TrimSpace(reApprovalHTMLTags.ReplaceAllString(s, ""))
 }
 
 // HandleCallback processes apv_<once|always|deny>_<id> callback buttons.
@@ -237,12 +252,14 @@ func (m *ApprovalManager) HandleCallback(c tele.Context, data string) error {
 
 	m.mu.Lock()
 	p, ok := m.pending[id]
+	shared := false
 	if ok {
 		// Validate approver: only the original requester in the exact chat may confirm.
 		if c.Chat() == nil || c.Sender() == nil || c.Chat().ID != p.chatID || c.Sender().ID != p.userID {
 			m.mu.Unlock()
 			return c.Respond(&tele.CallbackResponse{Text: "⛔ Hanya pemohon di chat ini yang dapat mengonfirmasi aksi ini.", ShowAlert: true})
 		}
+		shared = p.shared
 		delete(m.pending, id)
 	}
 	m.mu.Unlock()
@@ -277,8 +294,10 @@ func (m *ApprovalManager) HandleCallback(c tele.Context, data string) error {
 		status = fmt.Sprintf("❌ <b>Ditolak</b> oleh %s.", html.EscapeString(approver))
 	}
 
-	_ = c.Respond(&tele.CallbackResponse{Text: strings.TrimSpace(status)})
-	m.editCard(p, status)
+	_ = c.Respond(&tele.CallbackResponse{Text: plainApprovalText(status)})
+	if !shared {
+		m.clearCard(p)
+	}
 	log.Printf("🛡️ [Approval] %s: tool=%s chat=%d user=%d action=%s hash=%s", decisionLabel(decision), p.req.Tool, p.chatID, p.userID, action, p.req.ArgsHash)
 
 	select {

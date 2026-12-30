@@ -490,6 +490,7 @@ func createProgressiveThinkingManager(bot *tele.Bot, targetMsg *tele.Message, in
 	stopped := false
 	paused := false
 	doneChan := make(chan struct{})
+	kickChan := make(chan struct{}, 1)
 	startTime := time.Now()
 	var floodWaitUntil time.Time
 
@@ -508,11 +509,15 @@ func createProgressiveThinkingManager(bot *tele.Bot, targetMsg *tele.Message, in
 	resume = func() {
 		mu.Lock()
 		paused = false
-		// Exclude confirmation wait time from the elapsed counter and force the next
-		// tick to redraw the progress text (the message currently holds the card).
+		// Exclude confirmation wait time from the elapsed counter and force an
+		// immediate redraw of the progress text (the message currently holds the card).
 		startTime = time.Now()
 		lastSentText = ""
 		mu.Unlock()
+		select {
+		case kickChan <- struct{}{}:
+		default:
+		}
 	}
 
 	onChunk = func(chunk provider.StreamChunk) {
@@ -547,79 +552,80 @@ func createProgressiveThinkingManager(bot *tele.Bot, targetMsg *tele.Message, in
 			case <-doneChan:
 				return
 			case <-ticker.C:
-				mu.Lock()
-				if stopped {
-					mu.Unlock()
-					return
-				}
-				if paused {
-					mu.Unlock()
-					continue
-				}
-				if time.Now().Before(floodWaitUntil) {
-					mu.Unlock()
-					continue
-				}
-
-				elapsedSec := int(time.Since(startTime).Seconds())
-				curThinking := strings.TrimSpace(thinkingBuf.String())
-				curContent := strings.TrimSpace(contentBuf.String())
-				status := strings.TrimSpace(customStatus)
-
-				var text string
-				if curContent != "" {
-					// Final answer is actively streaming: tampilkan jawaban bersih tanpa blok thinking.
-					previewContent := curContent
-					if len(previewContent) > 3800 {
-						previewContent = previewContent[len(previewContent)-3800:]
-					}
-					text = tgformat.MarkdownToTelegramHTML(previewContent) + " ▌"
-				} else if status != "" {
-					// Tool execution / planning / checklist in progress
-					if curThinking != "" {
-						previewThink := tgformat.CleanThinkingForTelegram(curThinking)
-						if len(previewThink) > 1000 {
-							previewThink = previewThink[:1000] + "..."
-						}
-						text = fmt.Sprintf("%s\n\n💭 <b>Proses Berpikir:</b>\n<blockquote expandable>%s</blockquote>\n\n⏱️ <i>(%dd)</i>", status, html.EscapeString(previewThink), elapsedSec)
-					} else {
-						text = fmt.Sprintf("%s\n\n⏱️ <i>(%dd)</i>", status, elapsedSec)
-					}
-				} else if curThinking != "" {
-					// Only thinking so far
-					previewThink := tgformat.CleanThinkingForTelegram(curThinking)
-					if len(previewThink) > 3500 {
-						previewThink = previewThink[len(previewThink)-3500:]
-					}
-					text = fmt.Sprintf("💭 <b>Proses Berpikir:</b>\n<blockquote expandable>%s ▌</blockquote>\n\n⏱️ <i>(%dd)</i>", html.EscapeString(previewThink), elapsedSec)
-				} else {
-					text = fmt.Sprintf("💭 <i>Sedang berpikir... (%dd)</i>", elapsedSec)
-				}
-
-				if len(text) > 4000 {
-					text = text[:3990] + "..."
-				}
-
-				if text == lastSentText {
-					mu.Unlock()
-					continue
-				}
-				lastSentText = text
+			case <-kickChan:
+			}
+			mu.Lock()
+			if stopped {
 				mu.Unlock()
+				return
+			}
+			if paused {
+				mu.Unlock()
+				continue
+			}
+			if time.Now().Before(floodWaitUntil) {
+				mu.Unlock()
+				continue
+			}
 
-				if targetMsg != nil {
-					_, err := bot.Edit(targetMsg, text, tele.ModeHTML, cancelMenu)
-					if err != nil {
-						errStr := strings.ToLower(err.Error())
-						if strings.Contains(errStr, "flood") || strings.Contains(errStr, "429") {
-							mu.Lock()
-							floodWaitUntil = time.Now().Add(5 * time.Second)
-							mu.Unlock()
-						} else {
-							// If HTML parsing failed on partial stream chunk, retry edit as plain text
-							cleanText := regexp.MustCompile(`<[^>]*>`).ReplaceAllString(text, "")
-							_, _ = bot.Edit(targetMsg, cleanText, cancelMenu)
-						}
+			elapsedSec := int(time.Since(startTime).Seconds())
+			curThinking := strings.TrimSpace(thinkingBuf.String())
+			curContent := strings.TrimSpace(contentBuf.String())
+			status := strings.TrimSpace(customStatus)
+
+			var text string
+			if curContent != "" {
+				// Final answer is actively streaming: tampilkan jawaban bersih tanpa blok thinking.
+				previewContent := curContent
+				if len(previewContent) > 3800 {
+					previewContent = previewContent[len(previewContent)-3800:]
+				}
+				text = tgformat.MarkdownToTelegramHTML(previewContent) + " ▌"
+			} else if status != "" {
+				// Tool execution / planning / checklist in progress
+				if curThinking != "" {
+					previewThink := tgformat.CleanThinkingForTelegram(curThinking)
+					if len(previewThink) > 1000 {
+						previewThink = previewThink[:1000] + "..."
+					}
+					text = fmt.Sprintf("%s\n\n💭 <b>Proses Berpikir:</b>\n<blockquote expandable>%s</blockquote>\n\n⏱️ <i>(%dd)</i>", status, html.EscapeString(previewThink), elapsedSec)
+				} else {
+					text = fmt.Sprintf("%s\n\n⏱️ <i>(%dd)</i>", status, elapsedSec)
+				}
+			} else if curThinking != "" {
+				// Only thinking so far
+				previewThink := tgformat.CleanThinkingForTelegram(curThinking)
+				if len(previewThink) > 3500 {
+					previewThink = previewThink[len(previewThink)-3500:]
+				}
+				text = fmt.Sprintf("💭 <b>Proses Berpikir:</b>\n<blockquote expandable>%s ▌</blockquote>\n\n⏱️ <i>(%dd)</i>", html.EscapeString(previewThink), elapsedSec)
+			} else {
+				text = fmt.Sprintf("💭 <i>Sedang berpikir... (%dd)</i>", elapsedSec)
+			}
+
+			if len(text) > 4000 {
+				text = text[:3990] + "..."
+			}
+
+			if text == lastSentText {
+				mu.Unlock()
+				continue
+			}
+			lastSentText = text
+			mu.Unlock()
+
+			if targetMsg != nil {
+				_, err := bot.Edit(targetMsg, text, tele.ModeHTML, cancelMenu)
+				if err != nil {
+					errStr := strings.ToLower(err.Error())
+					if strings.Contains(errStr, "flood") || strings.Contains(errStr, "429") {
+						mu.Lock()
+						floodWaitUntil = time.Now().Add(5 * time.Second)
+						mu.Unlock()
+					} else {
+						// If HTML parsing failed on partial stream chunk, retry edit as plain text
+						cleanText := regexp.MustCompile(`<[^>]*>`).ReplaceAllString(text, "")
+						_, _ = bot.Edit(targetMsg, cleanText, cancelMenu)
 					}
 				}
 			}
