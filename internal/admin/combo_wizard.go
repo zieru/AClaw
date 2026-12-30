@@ -542,70 +542,47 @@ func (w *ComboWizard) promptPickModel(c tele.Context, sess *ComboWizardSession, 
 	}
 
 	models := w.getModelsForProvider(p)
-	totalModels := len(models)
-	totalPages := (totalModels + comboModelsPerPage - 1) / comboModelsPerPage
-	if page < 0 {
-		page = 0
+	if len(models) == 0 {
+		menu := &tele.ReplyMarkup{}
+		btnBack := menu.Data("⬅️ Ganti Provider", "cwiz_back_prov")
+		menu.Inline(menu.Row(btnBack))
+		return c.EditOrSend(fmt.Sprintf("🧠 <b>PILIH MODEL DARI: %s</b>\n\n<i>(Tidak ada model tersedia)</i>", html.EscapeString(strings.ToUpper(p.Name))), menu, tele.ModeHTML)
 	}
-	if page >= totalPages {
-		page = totalPages - 1
-	}
-	sess.ModelPage = page
 
-	startIdx := page * comboModelsPerPage
-	endIdx := startIdx + comboModelsPerPage
-	if endIdx > totalModels {
-		endIdx = totalModels
-	}
-	pageModels := models[startIdx:endIdx]
+	menu := &tele.ReplyMarkup{}
+	res := BuildModelPickerRows(menu, models, ModelPickerOptions{
+		Page:          page,
+		PerPage:       comboModelsPerPage,
+		Columns:       1,
+		LabelMaxRunes: 26,
+		PagePrefix:    "cwiz_mod",
+		NoopData:      "cwiz_noop",
+		StarDefault:   true,
+		DefaultModel:  p.DefaultModel,
+		Data: func(globalIdx int, m string) string {
+			return fmt.Sprintf("cwiz_mod_%d", globalIdx)
+		},
+	})
+	page = res.Page.Page
+	sess.ModelPage = page
 
 	var sb strings.Builder
 	sb.WriteString(fmt.Sprintf("🧠 <b>PILIH MODEL DARI: %s</b>\n", html.EscapeString(strings.ToUpper(p.Name))))
 	sb.WriteString(fmt.Sprintf("Target #%d untuk combo '%s' | Hal <code>%d/%d</code> (Total: <code>%d model</code>)\n\n",
-		len(sess.Targets)+1, html.EscapeString(sess.Name), page+1, totalPages, totalModels))
+		len(sess.Targets)+1, html.EscapeString(sess.Name), page+1, res.Page.TotalPages, res.Page.Total))
 	sb.WriteString("Daftar model tersedia:\n")
 
-	for i, m := range pageModels {
-		globalIdx := startIdx + i + 1
-		isDef := strings.EqualFold(m, p.DefaultModel)
+	for i, m := range res.Page.Items {
+		globalIdx := res.Page.Start + i + 1
 		defTag := ""
-		if isDef {
+		if strings.EqualFold(m, p.DefaultModel) {
 			defTag = " ⭐ (Default)"
 		}
 		sb.WriteString(fmt.Sprintf("%d. <code>%s</code>%s\n", globalIdx, html.EscapeString(m), defTag))
 	}
 	sb.WriteString("\n💡 <i>Klik tombol di bawah, gunakan pagination, atau balas chat dengan <b>nomor</b> atau <b>nama model</b>:</i>\n")
 
-	menu := &tele.ReplyMarkup{}
-	var rows []tele.Row
-
-	for i, m := range pageModels {
-		globalIdx := startIdx + i
-		isDef := strings.EqualFold(m, p.DefaultModel)
-		btnLabel := m
-		if len([]rune(btnLabel)) > 26 {
-			btnLabel = string([]rune(btnLabel)[:23]) + "..."
-		}
-		if isDef {
-			btnLabel = "⭐ " + btnLabel
-		}
-		btn := menu.Data(btnLabel, fmt.Sprintf("cwiz_mod_%d", globalIdx))
-		rows = append(rows, menu.Row(btn))
-	}
-
-	// Pagination Navigation
-	if totalPages > 1 {
-		var navRow []tele.Btn
-		if page > 0 {
-			navRow = append(navRow, menu.Data("⬅️ Prev", fmt.Sprintf("cwiz_mod_p_%d", page-1)))
-		}
-		navRow = append(navRow, menu.Data(fmt.Sprintf("📄 %d/%d", page+1, totalPages), "cwiz_noop"))
-		if page < totalPages-1 {
-			navRow = append(navRow, menu.Data("Next ➡️", fmt.Sprintf("cwiz_mod_p_%d", page+1)))
-		}
-		rows = append(rows, menu.Row(navRow...))
-	}
-
+	rows := res.Rows
 	btnBack := menu.Data("⬅️ Ganti Provider", "cwiz_back_prov")
 	btnCancel := menu.Data("❌ Batal", "cwiz_cancel")
 	rows = append(rows, menu.Row(btnBack, btnCancel))
@@ -1039,69 +1016,47 @@ func (w *ComboWizard) promptEditAddTargetPickMod(c tele.Context, sess *ComboWiza
 	}
 
 	models := w.getModelsForProvider(p)
-	totalModels := len(models)
-	totalPages := (totalModels + comboModelsPerPage - 1) / comboModelsPerPage
-	if page < 0 {
-		page = 0
+	if len(models) == 0 {
+		menu := &tele.ReplyMarkup{}
+		btnBack := menu.Data("⬅️ Ganti Provider", "cwiz_ed_add_target")
+		menu.Inline(menu.Row(btnBack))
+		return c.EditOrSend(fmt.Sprintf("🧠 <b>PILIH MODEL DARI: %s</b>\n\n<i>(Tidak ada model tersedia)</i>", html.EscapeString(strings.ToUpper(p.Name))), menu, tele.ModeHTML)
 	}
-	if page >= totalPages {
-		page = totalPages - 1
-	}
-	sess.ModelPage = page
 
-	startIdx := page * comboModelsPerPage
-	endIdx := startIdx + comboModelsPerPage
-	if endIdx > totalModels {
-		endIdx = totalModels
-	}
-	pageModels := models[startIdx:endIdx]
+	menu := &tele.ReplyMarkup{}
+	res := BuildModelPickerRows(menu, models, ModelPickerOptions{
+		Page:          page,
+		PerPage:       comboModelsPerPage,
+		Columns:       1,
+		LabelMaxRunes: 26,
+		PagePrefix:    "cwiz_ed_mod",
+		NoopData:      "cwiz_noop",
+		StarDefault:   true,
+		DefaultModel:  p.DefaultModel,
+		Data: func(globalIdx int, m string) string {
+			return fmt.Sprintf("cwiz_ed_mod_%d", globalIdx)
+		},
+	})
+	page = res.Page.Page
+	sess.ModelPage = page
 
 	var sb strings.Builder
 	sb.WriteString(fmt.Sprintf("🧠 <b>PILIH MODEL DARI: %s</b>\n", html.EscapeString(strings.ToUpper(p.Name))))
 	sb.WriteString(fmt.Sprintf("Target baru combo '%s' | Hal <code>%d/%d</code> (Total: <code>%d model</code>)\n\n",
-		html.EscapeString(sess.EditingComboName), page+1, totalPages, totalModels))
+		html.EscapeString(sess.EditingComboName), page+1, res.Page.TotalPages, res.Page.Total))
 	sb.WriteString("Daftar model tersedia:\n")
 
-	for i, m := range pageModels {
-		globalIdx := startIdx + i + 1
-		isDef := strings.EqualFold(m, p.DefaultModel)
+	for i, m := range res.Page.Items {
+		globalIdx := res.Page.Start + i + 1
 		defTag := ""
-		if isDef {
+		if strings.EqualFold(m, p.DefaultModel) {
 			defTag = " ⭐ (Default)"
 		}
 		sb.WriteString(fmt.Sprintf("%d. <code>%s</code>%s\n", globalIdx, html.EscapeString(m), defTag))
 	}
 	sb.WriteString("\n💡 <i>Klik tombol di bawah, gunakan pagination, atau balas chat dengan <b>nomor</b> atau <b>nama model</b>:</i>\n")
 
-	menu := &tele.ReplyMarkup{}
-	var rows []tele.Row
-
-	for i, m := range pageModels {
-		globalIdx := startIdx + i
-		isDef := strings.EqualFold(m, p.DefaultModel)
-		btnLabel := m
-		if len([]rune(btnLabel)) > 26 {
-			btnLabel = string([]rune(btnLabel)[:23]) + "..."
-		}
-		if isDef {
-			btnLabel = "⭐ " + btnLabel
-		}
-		btn := menu.Data(btnLabel, fmt.Sprintf("cwiz_ed_mod_%d", globalIdx))
-		rows = append(rows, menu.Row(btn))
-	}
-
-	if totalPages > 1 {
-		var navRow []tele.Btn
-		if page > 0 {
-			navRow = append(navRow, menu.Data("⬅️ Prev", fmt.Sprintf("cwiz_ed_mod_p_%d", page-1)))
-		}
-		navRow = append(navRow, menu.Data(fmt.Sprintf("📄 %d/%d", page+1, totalPages), "cwiz_noop"))
-		if page < totalPages-1 {
-			navRow = append(navRow, menu.Data("Next ➡️", fmt.Sprintf("cwiz_ed_mod_p_%d", page+1)))
-		}
-		rows = append(rows, menu.Row(navRow...))
-	}
-
+	rows := res.Rows
 	btnBack := menu.Data("⬅️ Ganti Provider", "cwiz_ed_add_target")
 	btnCancel := menu.Data("❌ Batal", "cwiz_cancel")
 	rows = append(rows, menu.Row(btnBack, btnCancel))
@@ -1490,4 +1445,3 @@ func (w *ComboWizard) HandleEditReorderMove(c tele.Context, targetIdx int, direc
 
 	return w.HandleEditReorderMenu(c, combo.Name)
 }
-

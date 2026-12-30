@@ -461,29 +461,28 @@ func (ui *ModelUI) RenderProviderModels(c tele.Context, provName string, page in
 		return sb.String(), menu
 	}
 
-	totalPages := (totalModels + modelsPerPage - 1) / modelsPerPage
-	if page < 0 {
-		page = 0
-	}
-	if page >= totalPages {
-		page = totalPages - 1
-	}
-
+	res := BuildModelPickerRows(menu, allModels, ModelPickerOptions{
+		Page:          page,
+		PerPage:       DefaultPickerPerPage,
+		Columns:       1,
+		LabelMaxRunes: 28,
+		PagePrefix:    "mod_p",
+		NoopData:      "mod_noop",
+		PrevData:      func(p int) string { return fmt.Sprintf("mod_p_prev_%s_%d", provName, p) },
+		NextData:      func(p int) string { return fmt.Sprintf("mod_p_next_%s_%d", provName, p) },
+		StarDefault:   true,
+		DefaultModel:  p.DefaultModel(),
+		Data: func(globalIdx int, m string) string {
+			return fmt.Sprintf("mod_set_m_%s__%d", provName, globalIdx)
+		},
+	})
 	if c.Sender() != nil {
-		ui.setSession(c.Sender().ID, ModelUIStepPickModel, provName, page)
+		ui.setSession(c.Sender().ID, ModelUIStepPickModel, provName, res.Page.Page)
 	}
-
-	startIdx := page * modelsPerPage
-	endIdx := startIdx + modelsPerPage
-	if endIdx > totalModels {
-		endIdx = totalModels
-	}
-
-	pageModels := allModels[startIdx:endIdx]
 
 	var sb strings.Builder
 	sb.WriteString(fmt.Sprintf("🤖 <b>DAFTAR MODEL TERSEDIA: %s</b>\n", html.EscapeString(strings.ToUpper(provName))))
-	sb.WriteString(fmt.Sprintf("Halaman <code>%d/%d</code> (Total: <code>%d model</code>)\n\n", page+1, totalPages, totalModels))
+	sb.WriteString(fmt.Sprintf("Halaman <code>%d/%d</code> (Total: <code>%d model</code>)\n\n", res.Page.Page+1, res.Page.TotalPages, res.Page.Total))
 	sb.WriteString("🛡️ <i>Klik tombol <b>Auto Resilient</b> untuk rotasi failback otomatis saat limit (429), atau pilih salah satu model spesifik di bawah:</i>\n\n")
 
 	var rows []tele.Row
@@ -492,41 +491,18 @@ func (ui *ModelUI) RenderProviderModels(c tele.Context, provName string, page in
 	btnResilient := menu.Data("🛡️ Gunakan Provider Ini (Auto Resilient)", fmt.Sprintf("mod_set_prov_%s", provName))
 	rows = append(rows, menu.Row(btnResilient))
 
-	for i, m := range pageModels {
-		globalIdx := startIdx + i + 1
-		isDef := strings.EqualFold(m, p.DefaultModel())
+	for i, m := range res.Page.Items {
+		globalIdx := res.Page.Start + i + 1
 		defTag := ""
-		if isDef {
+		if strings.EqualFold(m, p.DefaultModel()) {
 			defTag = " ⭐ (Default)"
 		}
 		sb.WriteString(fmt.Sprintf("%d. <code>%s</code>%s\n", globalIdx, html.EscapeString(m), defTag))
-
-		// Create selection button
-		btnLabel := m
-		if len(btnLabel) > 28 {
-			btnLabel = btnLabel[:25] + "..."
-		}
-		if isDef {
-			btnLabel = "⭐ " + btnLabel
-		}
-		btn := menu.Data(btnLabel, fmt.Sprintf("mod_set_m_%s__%d", provName, startIdx+i))
-		rows = append(rows, menu.Row(btn))
 	}
 
 	sb.WriteString("\n💡 <i>Klik tombol atau balas chat dengan nomor/nama model pilihan Anda:</i>\n")
 
-	// Pagination Navigation row
-	var navRow []tele.Btn
-	if page > 0 {
-		navRow = append(navRow, menu.Data("⬅️ Prev", fmt.Sprintf("mod_p_prev_%s_%d", provName, page-1)))
-	}
-	navRow = append(navRow, menu.Data(fmt.Sprintf("📄 %d/%d", page+1, totalPages), "mod_noop"))
-	if page < totalPages-1 {
-		navRow = append(navRow, menu.Data("Next ➡️", fmt.Sprintf("mod_p_next_%s_%d", provName, page+1)))
-	}
-	if len(navRow) > 0 {
-		rows = append(rows, menu.Row(navRow...))
-	}
+	rows = append(rows, res.Rows...)
 
 	btnBackProv := menu.Data("⬅️ Daftar Provider", "mod_menu_providers")
 	btnBackMain := menu.Data("🏠 Menu Model", "mod_main")
@@ -1123,55 +1099,32 @@ func (ui *ModelUI) RenderFallbackProviderModels(c tele.Context, mode, provName s
 		return sb.String(), menu
 	}
 
-	totalPages := (totalModels + modelsPerPage - 1) / modelsPerPage
-	if page < 0 {
-		page = 0
-	}
-	if page >= totalPages {
-		page = totalPages - 1
-	}
-
-	startIdx := page * modelsPerPage
-	endIdx := startIdx + modelsPerPage
-	if endIdx > totalModels {
-		endIdx = totalModels
-	}
-
-	pageModels := filteredModels[startIdx:endIdx]
+	res := BuildModelPickerRows(menu, filteredModels, ModelPickerOptions{
+		Page:          page,
+		PerPage:       DefaultPickerPerPage,
+		Columns:       1,
+		LabelMaxRunes: 26,
+		Icon:          modeIcon + " ",
+		PagePrefix:    "mod_fb_p",
+		NoopData:      "mod_noop",
+		PrevData:      func(p int) string { return fmt.Sprintf("mod_fb_p_prev_%s_%s_%d", mode, provName, p) },
+		NextData:      func(p int) string { return fmt.Sprintf("mod_fb_p_next_%s_%s_%d", mode, provName, p) },
+		Data: func(globalIdx int, m string) string {
+			return fmt.Sprintf("mod_fb_set_%s_%s__%d", mode, provName, globalIdx)
+		},
+	})
 
 	var sb strings.Builder
 	sb.WriteString(fmt.Sprintf("%s <b>MODEL FAILBACK %s: %s</b>\n", modeIcon, modeTitle, html.EscapeString(strings.ToUpper(provName))))
-	sb.WriteString(fmt.Sprintf("Halaman <code>%d/%d</code> (Total: <code>%d model kompatibel</code>)\n\n", page+1, totalPages, totalModels))
+	sb.WriteString(fmt.Sprintf("Halaman <code>%d/%d</code> (Total: <code>%d model kompatibel</code>)\n\n", res.Page.Page+1, res.Page.TotalPages, res.Page.Total))
 	sb.WriteString("✅ <i>Daftar di bawah telah disaring otomatis hanya menampilkan model yang mendukung fitur ini:</i>\n\n")
 
 	var rows []tele.Row
-
-	for i, m := range pageModels {
-		globalIdx := startIdx + i + 1
+	for i, m := range res.Page.Items {
+		globalIdx := res.Page.Start + i + 1
 		sb.WriteString(fmt.Sprintf("%d. <code>%s</code>\n", globalIdx, html.EscapeString(m)))
-
-		btnLabel := m
-		if len(btnLabel) > 26 {
-			btnLabel = btnLabel[:23] + "..."
-		}
-		btnLabel = modeIcon + " " + btnLabel
-
-		btn := menu.Data(btnLabel, fmt.Sprintf("mod_fb_set_%s_%s__%d", mode, provName, startIdx+i))
-		rows = append(rows, menu.Row(btn))
 	}
-
-	// Pagination buttons
-	if totalPages > 1 {
-		var navRow []tele.Btn
-		if page > 0 {
-			navRow = append(navRow, menu.Data("⬅️ Prev", fmt.Sprintf("mod_fb_p_prev_%s_%s_%d", mode, provName, page-1)))
-		}
-		navRow = append(navRow, menu.Data(fmt.Sprintf("📄 %d/%d", page+1, totalPages), "mod_noop"))
-		if page < totalPages-1 {
-			navRow = append(navRow, menu.Data("Next ➡️", fmt.Sprintf("mod_fb_p_next_%s_%s_%d", mode, provName, page+1)))
-		}
-		rows = append(rows, navRow)
-	}
+	rows = append(rows, res.Rows...)
 
 	btnBackProv := menu.Data("⬅️ Daftar Provider", fmt.Sprintf("mod_fb_%s_provs", mode))
 	btnBackMain := menu.Data("🏠 Menu Failback", "mod_menu_fallback")

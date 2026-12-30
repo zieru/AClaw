@@ -485,14 +485,6 @@ func (a *AdminBot) registerRoutes() {
 	a.bot.Handle("/gemini_test", func(c tele.Context) error { return a.handleGeminiWebTest(c) })
 	a.bot.Handle("/gemini_login", func(c tele.Context) error { return a.wizard.HandleTypeSelect(c, "gemini_web") })
 
-	// Wizard Model Choice Callbacks (0..15)
-	for i := 0; i <= 15; i++ {
-		idx := i
-		a.bot.Handle(&tele.Btn{Unique: fmt.Sprintf("wiz_mod_%d", idx)}, func(c tele.Context) error {
-			return a.wizard.HandleModelSelect(c, idx)
-		})
-	}
-
 	// Edit Provider Callbacks
 	a.bot.Handle(&tele.Btn{Unique: "wiz_ed_detect"}, func(c tele.Context) error {
 		sess, ok := a.wizard.GetSession(c.Sender().ID)
@@ -508,12 +500,6 @@ func (a *AdminBot) registerRoutes() {
 		}
 		return a.wizard.HandleEditPickDefaultModel(c, sess.EditingProviderID)
 	})
-	for i := 0; i <= 15; i++ {
-		idx := i
-		a.bot.Handle(&tele.Btn{Unique: fmt.Sprintf("wiz_edm_%d", idx)}, func(c tele.Context) error {
-			return a.wizard.HandleEditSetDefaultModel(c, idx)
-		})
-	}
 	a.bot.Handle(&tele.Btn{Unique: "wiz_ed_keys_rep"}, func(c tele.Context) error {
 		sess, ok := a.wizard.GetSession(c.Sender().ID)
 		if !ok || sess.EditingProviderID == "" {

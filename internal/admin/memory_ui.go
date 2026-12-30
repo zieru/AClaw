@@ -682,7 +682,14 @@ func (ui *MemoryUI) RenderMemoryDataMenu(userID string) (string, *tele.ReplyMark
 	return text, menu
 }
 
+// RenderModelPicker shows the first page of detected embedding models.
 func (ui *MemoryUI) RenderModelPicker() (string, *tele.ReplyMarkup) {
+	return ui.RenderModelPickerPage(0)
+}
+
+// RenderModelPickerPage renders one page of the embedding model picker using
+// the shared paginated picker layout.
+func (ui *MemoryUI) RenderModelPickerPage(page int) (string, *tele.ReplyMarkup) {
 	menu := &tele.ReplyMarkup{}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
@@ -714,26 +721,47 @@ func (ui *MemoryUI) RenderModelPicker() (string, *tele.ReplyMarkup) {
 		return sb.String(), menu
 	}
 
-	sb.WriteString(fmt.Sprintf("Ditemukan <b>%d model</b> dengan kapabilitas <code>embedContent</code> langsung dari endpoint Google:\n\n", len(models)))
-
-	var rows []tele.Row
+	cleanNames := make([]string, len(models))
+	displayNames := make(map[string]string, len(models))
 	for i, m := range models {
 		cleanName := strings.TrimPrefix(m.Name, "models/")
-		sb.WriteString(fmt.Sprintf("<b>%d.</b> <code>%s</code>\n   <i>%s</i>\n\n",
-			i+1, html.EscapeString(cleanName), html.EscapeString(m.DisplayName)))
+		cleanNames[i] = cleanName
+		displayNames[cleanName] = m.DisplayName
+	}
 
-		btnLabel := cleanName
-		if m.DisplayName != "" && m.DisplayName != cleanName {
-			btnLabel = fmt.Sprintf("%s (%s)", m.DisplayName, cleanName)
-		}
-		if len(btnLabel) > 35 {
-			btnLabel = cleanName
-		}
-		btn := menu.Data(btnLabel, "mem_set_model_gemini_"+cleanName)
-		rows = append(rows, menu.Row(btn))
+	res := BuildModelPickerRows(menu, cleanNames, ModelPickerOptions{
+		Page:          page,
+		PerPage:       DefaultPickerPerPage,
+		Columns:       1,
+		LabelMaxRunes: 35,
+		PagePrefix:    "mem_model",
+		NoopData:      "mem_noop",
+		Label: func(globalIdx int, cleanName string) string {
+			displayName := displayNames[cleanName]
+			if displayName != "" && displayName != cleanName {
+				return fmt.Sprintf("%s (%s)", displayName, cleanName)
+			}
+			return cleanName
+		},
+		Data: func(globalIdx int, cleanName string) string {
+			return "mem_set_model_gemini_" + cleanName
+		},
+	})
+
+	sb.WriteString(fmt.Sprintf("Ditemukan <b>%d model</b> dengan kapabilitas <code>embedContent</code> langsung dari endpoint Google:\n", res.Page.Total))
+	if res.Page.TotalPages > 1 {
+		sb.WriteString(fmt.Sprintf("Halaman <code>%d/%d</code>\n", res.Page.Page+1, res.Page.TotalPages))
+	}
+	sb.WriteString("\n")
+
+	for i, cleanName := range res.Page.Items {
+		globalIdx := res.Page.Start + i + 1
+		sb.WriteString(fmt.Sprintf("<b>%d.</b> <code>%s</code>\n   <i>%s</i>\n\n",
+			globalIdx, html.EscapeString(cleanName), html.EscapeString(displayNames[cleanName])))
 	}
 
 	sb.WriteString("<i>Klik tombol model di bawah untuk mengaktifkannya:</i>")
+	rows := res.Rows
 	btnBack := menu.Data("🔙 Kembali ke Menu Embedding", "mem_menu_embedding")
 	rows = append(rows, menu.Row(btnBack))
 
@@ -810,6 +838,14 @@ func (ui *MemoryUI) HandleCallback(c tele.Context, data string) error {
 		return nil
 	}
 	userID := strconv.FormatInt(c.Sender().ID, 10)
+
+	// Paginated embedding model picker navigation
+	if strings.HasPrefix(data, "mem_model_p_") {
+		if page, ok := ParsePickerPage(data, "mem_model"); ok {
+			text, menu := ui.RenderModelPickerPage(page)
+			return c.EditOrSend(text, menu, tele.ModeHTML)
+		}
+	}
 
 	// Dynamic Gemini Model Selection Callback
 	if strings.HasPrefix(data, "mem_set_model_gemini_") {

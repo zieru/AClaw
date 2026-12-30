@@ -1013,63 +1013,38 @@ func (ui *LimitsUI) RenderLimitProviderModelsPicker(c tele.Context, provName str
 		return c.EditOrSend(fmt.Sprintf("🤖 <b>PROVIDER: %s</b>\n\n<i>(Tidak ada model terdaftar untuk provider ini)</i>", html.EscapeString(provName)), menu, tele.ModeHTML)
 	}
 
-	const modelsPerPage = 6
-	totalPages := (totalModels + modelsPerPage - 1) / modelsPerPage
-	if page < 0 {
-		page = 0
-	}
-	if page >= totalPages {
-		page = totalPages - 1
-	}
-
-	startIdx := page * modelsPerPage
-	endIdx := startIdx + modelsPerPage
-	if endIdx > totalModels {
-		endIdx = totalModels
-	}
-
-	pageModels := allModels[startIdx:endIdx]
+	menu := &tele.ReplyMarkup{}
+	res := BuildModelPickerRows(menu, allModels, ModelPickerOptions{
+		Page:          page,
+		PerPage:       DefaultPickerPerPage,
+		Columns:       1,
+		LabelMaxRunes: 28,
+		PagePrefix:    "lim_mod_prov",
+		NoopData:      "mod_noop",
+		PrevData:      func(p int) string { return fmt.Sprintf("lim_mod_prov_%s_%d", provName, p) },
+		NextData:      func(p int) string { return fmt.Sprintf("lim_mod_prov_%s_%d", provName, p) },
+		StarDefault:   true,
+		DefaultModel:  p.DefaultModel(),
+		Data: func(globalIdx int, m string) string {
+			return fmt.Sprintf("lim_mod_pick_%s_%d", provName, globalIdx)
+		},
+	})
 
 	var sb strings.Builder
 	sb.WriteString(fmt.Sprintf("🤖 <b>DAFTAR MODEL: %s</b>\n", html.EscapeString(strings.ToUpper(provName))))
-	sb.WriteString(fmt.Sprintf("Scope: <code>%s:%s</code> | Hal <code>%d/%d</code> (Total: <code>%d</code>)\n\n", html.EscapeString(sess.Scope), html.EscapeString(sess.ScopeID), page+1, totalPages, totalModels))
+	sb.WriteString(fmt.Sprintf("Scope: <code>%s:%s</code> | Hal <code>%d/%d</code> (Total: <code>%d</code>)\n\n", html.EscapeString(sess.Scope), html.EscapeString(sess.ScopeID), res.Page.Page+1, res.Page.TotalPages, res.Page.Total))
 	sb.WriteString("Klik model di bawah untuk mengaktifkannya:\n\n")
 
-	menu := &tele.ReplyMarkup{}
-	var rows []tele.Row
-	for i, m := range pageModels {
-		globalIdx := startIdx + i + 1
-		isDef := strings.EqualFold(m, p.DefaultModel())
+	for i, m := range res.Page.Items {
+		globalIdx := res.Page.Start + i + 1
 		defTag := ""
-		if isDef {
+		if strings.EqualFold(m, p.DefaultModel()) {
 			defTag = " ⭐ (Default)"
 		}
 		sb.WriteString(fmt.Sprintf("%d. <code>%s</code>%s\n", globalIdx, html.EscapeString(m), defTag))
-
-		btnLabel := m
-		if len([]rune(btnLabel)) > 26 {
-			btnLabel = string([]rune(btnLabel)[:23]) + "..."
-		}
-		if isDef {
-			btnLabel = "⭐ " + btnLabel
-		}
-		btn := menu.Data(btnLabel, fmt.Sprintf("lim_mod_pick_%s_%d", provName, startIdx+i))
-		rows = append(rows, menu.Row(btn))
 	}
 
-	// Pagination Navigation
-	var navRow []tele.Btn
-	if page > 0 {
-		navRow = append(navRow, menu.Data("⬅️ Prev", fmt.Sprintf("lim_mod_prov_%s_%d", provName, page-1)))
-	}
-	navRow = append(navRow, menu.Data(fmt.Sprintf("📄 %d/%d", page+1, totalPages), "mod_noop"))
-	if page < totalPages-1 {
-		navRow = append(navRow, menu.Data("Next ➡️", fmt.Sprintf("lim_mod_prov_%s_%d", provName, page+1)))
-	}
-	if len(navRow) > 0 {
-		rows = append(rows, menu.Row(navRow...))
-	}
-
+	rows := res.Rows
 	btnBackProv := menu.Data("⬅️ Daftar Provider", "lim_mod_provs")
 	btnBackMain := menu.Data("🏠 Menu Model", "lim_mod_menu")
 	rows = append(rows, menu.Row(btnBackProv, btnBackMain))

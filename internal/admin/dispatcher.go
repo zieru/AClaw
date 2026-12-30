@@ -296,7 +296,7 @@ func (a *AdminBot) handleDynamicCallback(c tele.Context) error {
 	if data == "mod_fb_reset_tts" {
 		return a.modelUI.HandleResetFallbackCallback(c, "tts")
 	}
-	if data == "mod_noop" || data == "cwiz_noop" || data == "wiz_mod_noop" {
+	if data == "mod_noop" || data == "cwiz_noop" || data == "wiz_mod_noop" || data == "wiz_noop" || data == "mem_noop" {
 		return c.Respond(&tele.CallbackResponse{})
 	}
 
@@ -346,6 +346,29 @@ func (a *AdminBot) handleDynamicCallback(c tele.Context) error {
 		}
 		fmt.Sscanf(raw, "%d", &page)
 		return a.auditUI.HandleLogsWithPage(c, page, true)
+	}
+
+	// Provider Wizard Model Picker (new provider) Callbacks
+	if strings.HasPrefix(data, "wiz_sel_p_") {
+		if page, ok := ParsePickerPage(data, "wiz_sel"); ok {
+			return a.wizard.HandleModelPage(c, page)
+		}
+	}
+	if strings.HasPrefix(data, "wiz_sel_") {
+		if idx, ok := ParsePickerIndex(data, "wiz_sel_"); ok {
+			return a.wizard.HandleModelSelect(c, idx)
+		}
+	}
+	// Edit Provider Default Model Picker Callbacks
+	if strings.HasPrefix(data, "wiz_edm_p_") {
+		if page, ok := ParsePickerPage(data, "wiz_edm"); ok {
+			return a.wizard.HandleEditPickDefaultModelPage(c, page)
+		}
+	}
+	if strings.HasPrefix(data, "wiz_edm_") {
+		if idx, ok := ParsePickerIndex(data, "wiz_edm_"); ok {
+			return a.wizard.HandleEditSetDefaultModel(c, idx)
+		}
 	}
 
 	// Provider Edit Callbacks

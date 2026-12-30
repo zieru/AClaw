@@ -590,47 +590,52 @@ func (w *ProviderWizard) autoDiscoverAndPromptModels(c tele.Context, sess *Wizar
 	}
 
 	sess.Step = StepSelectDefaultModel
+	return w.renderDetectedModelPicker(c, sess, 0)
+}
+
+// renderDetectedModelPicker renders the paginated default-model picker for a
+// provider being created, using the shared picker layout.
+func (w *ProviderWizard) renderDetectedModelPicker(c tele.Context, sess *WizardSession, page int) error {
+	menu := &tele.ReplyMarkup{}
+	res := BuildModelPickerRows(menu, sess.DetectedModels, ModelPickerOptions{
+		Page:          page,
+		PerPage:       DefaultPickerPerPage,
+		Columns:       2,
+		LabelMaxRunes: 32,
+		PagePrefix:    "wiz_sel",
+		NoopData:      "wiz_noop",
+		PageData:      func(p int) string { return fmt.Sprintf("wiz_sel_p_%d", p) },
+		Data:          func(globalIdx int, model string) string { return fmt.Sprintf("wiz_sel_%d", globalIdx) },
+	})
 
 	var sb strings.Builder
 	sb.WriteString("🎉 <b>DETEKSI MODEL BERHASIL!</b>\n\n")
-	sb.WriteString(fmt.Sprintf("Ditemukan <b>%d model</b> aktif di endpoint <code>%s</code>:\n", len(sess.DetectedModels), html.EscapeString(sess.BaseURL)))
-
-	displayCount := len(sess.DetectedModels)
-	if displayCount > 8 {
-		displayCount = 8
+	sb.WriteString(fmt.Sprintf("Ditemukan <b>%d model</b> aktif di endpoint <code>%s</code>.\n", res.Page.Total, html.EscapeString(sess.BaseURL)))
+	if res.Page.TotalPages > 1 {
+		sb.WriteString(fmt.Sprintf("Halaman <code>%d/%d</code>\n", res.Page.Page+1, res.Page.TotalPages))
 	}
-	for i := 0; i < displayCount; i++ {
-		sb.WriteString(fmt.Sprintf("• <code>%s</code>\n", html.EscapeString(sess.DetectedModels[i])))
-	}
-	if len(sess.DetectedModels) > 8 {
-		sb.WriteString(fmt.Sprintf("<i>...dan %d model lainnya.</i>\n", len(sess.DetectedModels)-8))
-	}
-
 	sb.WriteString("\nPilih salah satu model di bawah sebagai <b>Default Model</b> (atau ketik nama model khusus):")
 
-	menu := &tele.ReplyMarkup{}
-	var rows []tele.Row
-	var curRow []tele.Btn
-
-	for i := 0; i < displayCount; i++ {
-		mName := sess.DetectedModels[i]
-		uniqueID := fmt.Sprintf("wiz_mod_%d", i)
-		btn := menu.Data(mName, uniqueID)
-		curRow = append(curRow, btn)
-		if len(curRow) == 2 {
-			rows = append(rows, menu.Row(curRow...))
-			curRow = nil
-		}
-	}
-	if len(curRow) > 0 {
-		rows = append(rows, menu.Row(curRow...))
-	}
-
+	rows := res.Rows
 	btnCancel := menu.Data("❌ Batal", "wiz_cancel")
 	rows = append(rows, menu.Row(btnCancel))
 	menu.Inline(rows...)
 
-	return c.Send(sb.String(), menu, tele.ModeHTML)
+	return c.EditOrSend(sb.String(), menu, tele.ModeHTML)
+}
+
+// HandleModelPage navigates the paginated default-model picker during setup.
+func (w *ProviderWizard) HandleModelPage(c tele.Context, page int) error {
+	if c.Sender() == nil {
+		return nil
+	}
+	w.mu.RLock()
+	sess, exists := w.sessions[c.Sender().ID]
+	w.mu.RUnlock()
+	if !exists || sess.Step != StepSelectDefaultModel || len(sess.DetectedModels) == 0 {
+		return c.Reply("⚠️ Sesi wizard sudah berakhir. Ketik <code>/wizard</code> untuk mulai kembali.", tele.ModeHTML)
+	}
+	return w.renderDetectedModelPicker(c, sess, page)
 }
 
 // HandleModelSelect processes model chosen from button during setup wizard
@@ -737,6 +742,19 @@ func (w *ProviderWizard) HandleEditAutoDetect(c tele.Context, providerID string)
 	return w.RenderProviderEditDashboard(c, p)
 }
 
+// defaultModelsForProvider returns the model list used by the default-model
+// picker, falling back to sane defaults when the provider has none registered.
+func defaultModelsForProvider(p *storage.ProviderRecord) []string {
+	models := append([]string(nil), p.Models...)
+	if len(models) == 0 && p.DefaultModel != "" {
+		models = []string{p.DefaultModel}
+	}
+	if len(models) == 0 {
+		models = []string{"gpt-4o-mini", "gpt-4o", "deepseek-chat"}
+	}
+	return models
+}
+
 // HandleEditPickDefaultModel shows buttons of registered models to choose a default model
 func (w *ProviderWizard) HandleEditPickDefaultModel(c tele.Context, providerID string) error {
 	p, err := w.db.GetProvider(providerID)
@@ -744,45 +762,7 @@ func (w *ProviderWizard) HandleEditPickDefaultModel(c tele.Context, providerID s
 		return c.Reply("❌ Provider tidak ditemukan.")
 	}
 
-	models := p.Models
-	if len(models) == 0 && p.DefaultModel != "" {
-		models = []string{p.DefaultModel}
-	}
-	if len(models) == 0 {
-		models = []string{"gpt-4o-mini", "gpt-4o", "deepseek-chat"}
-	}
-
-	text := fmt.Sprintf("⭐ <b>PILIH DEFAULT MODEL UNTUK %s</b>\n\n"+
-		"Default Model saat ini: <code>%s</code>\n\n"+
-		"Pilih model baru dari tombol di bawah, atau ketik nama model khusus di chat:",
-		html.EscapeString(p.Name), html.EscapeString(p.DefaultModel))
-
-	menu := &tele.ReplyMarkup{}
-	var rows []tele.Row
-	var curRow []tele.Btn
-
-	displayCount := len(models)
-	if displayCount > 12 {
-		displayCount = 12
-	}
-
-	for i := 0; i < displayCount; i++ {
-		mName := models[i]
-		uniqueID := fmt.Sprintf("wiz_edm_%d", i)
-		btn := menu.Data(mName, uniqueID)
-		curRow = append(curRow, btn)
-		if len(curRow) == 2 {
-			rows = append(rows, menu.Row(curRow...))
-			curRow = nil
-		}
-	}
-	if len(curRow) > 0 {
-		rows = append(rows, menu.Row(curRow...))
-	}
-
-	btnBack := menu.Data("⬅️ Batal / Kembali", fmt.Sprintf("wiz_ed_pick_%s", p.ID))
-	rows = append(rows, menu.Row(btnBack))
-	menu.Inline(rows...)
+	models := defaultModelsForProvider(p)
 
 	if c.Sender() != nil {
 		w.mu.Lock()
@@ -796,7 +776,63 @@ func (w *ProviderWizard) HandleEditPickDefaultModel(c tele.Context, providerID s
 		w.mu.Unlock()
 	}
 
-	return c.EditOrSend(text, menu, tele.ModeHTML)
+	return w.renderEditDefaultModelPicker(c, p, models, 0)
+}
+
+// renderEditDefaultModelPicker renders one page of the edit-provider default
+// model picker using the shared picker layout.
+func (w *ProviderWizard) renderEditDefaultModelPicker(c tele.Context, p *storage.ProviderRecord, models []string, page int) error {
+	menu := &tele.ReplyMarkup{}
+	res := BuildModelPickerRows(menu, models, ModelPickerOptions{
+		Page:          page,
+		PerPage:       DefaultPickerPerPage,
+		Columns:       2,
+		LabelMaxRunes: 30,
+		PagePrefix:    "wiz_edm",
+		NoopData:      "wiz_noop",
+		PageData:      func(pg int) string { return fmt.Sprintf("wiz_edm_p_%d", pg) },
+		StarDefault:   true,
+		DefaultModel:  p.DefaultModel,
+		Data:          func(globalIdx int, model string) string { return fmt.Sprintf("wiz_edm_%d", globalIdx) },
+	})
+
+	var sb strings.Builder
+	sb.WriteString(fmt.Sprintf("⭐ <b>PILIH DEFAULT MODEL UNTUK %s</b>\n\n", html.EscapeString(p.Name)))
+	sb.WriteString(fmt.Sprintf("Default Model saat ini: <code>%s</code>\n", html.EscapeString(p.DefaultModel)))
+	if res.Page.TotalPages > 1 {
+		sb.WriteString(fmt.Sprintf("Halaman <code>%d/%d</code> (Total: <code>%d model</code>)\n", res.Page.Page+1, res.Page.TotalPages, res.Page.Total))
+	}
+	sb.WriteString("\nPilih model baru dari tombol di bawah, atau ketik nama model khusus di chat:")
+
+	rows := res.Rows
+	btnBack := menu.Data("⬅️ Batal / Kembali", fmt.Sprintf("wiz_ed_pick_%s", p.ID))
+	rows = append(rows, menu.Row(btnBack))
+	menu.Inline(rows...)
+
+	return c.EditOrSend(sb.String(), menu, tele.ModeHTML)
+}
+
+// HandleEditPickDefaultModelPage navigates the paginated edit-provider default
+// model picker.
+func (w *ProviderWizard) HandleEditPickDefaultModelPage(c tele.Context, page int) error {
+	if c.Sender() == nil {
+		return nil
+	}
+	w.mu.RLock()
+	sess, exists := w.sessions[c.Sender().ID]
+	w.mu.RUnlock()
+	if !exists || sess.EditingProviderID == "" {
+		return c.Reply("⚠️ Sesi edit telah berakhir. Gunakan <code>/editprovider</code>.", tele.ModeHTML)
+	}
+	p, err := w.db.GetProvider(sess.EditingProviderID)
+	if err != nil || p == nil {
+		return c.Reply("❌ Provider tidak ditemukan.")
+	}
+	models := sess.DetectedModels
+	if len(models) == 0 {
+		models = defaultModelsForProvider(p)
+	}
+	return w.renderEditDefaultModelPicker(c, p, models, page)
 }
 
 // HandleEditSetDefaultModel updates the default model from button index
