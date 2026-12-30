@@ -81,7 +81,7 @@ func (t *BashTool) Name() string {
 }
 
 func (t *BashTool) Description() string {
-	return "Eksekusi perintah terminal/shell di server lokal (misal: menjalankan query analitik g3a, script visualisasi chart, export data, atau utilitas sistem). Jika perintah memerlukan hak akses administrator/root (sudo/doas), sertakan parameter sudo_password yang telah dikonfirmasi dan diberikan oleh pengguna."
+	return "Eksekusi perintah terminal/shell di server lokal (misal: menjalankan query analitik g3a, script visualisasi chart, export data, atau utilitas sistem). Output besar otomatis dipotong (kepala+ekor); jika terpotong, gunakan grep/head/sed -n untuk membaca file output lengkap, JANGAN ulangi perintah yang sama. Jika perintah memerlukan hak akses administrator/root (sudo/doas), sertakan parameter sudo_password yang telah dikonfirmasi dan diberikan oleh pengguna."
 }
 
 func (t *BashTool) Parameters() ParametersSchema {
@@ -331,24 +331,18 @@ func (t *BashTool) Execute(ctx context.Context, args map[string]interface{}) (st
 	}
 
 	var sb strings.Builder
+	// Output filtering/truncation is handled centrally by FilterToolOutput
+	// (head+tail, line-preserving, spill-to-file), so keep full output here.
 	if len(outStr) > 0 {
 		sb.WriteString("STDOUT:\n")
-		if len(outStr) > 4000 {
-			sb.WriteString(outStr[:4000] + "\n...[truncated]")
-		} else {
-			sb.WriteString(outStr)
-		}
+		sb.WriteString(outStr)
 	}
 	if len(errStr) > 0 {
 		if sb.Len() > 0 {
 			sb.WriteString("\n\n")
 		}
 		sb.WriteString("STDERR:\n")
-		if len(errStr) > 2000 {
-			sb.WriteString(errStr[:2000] + "\n...[truncated]")
-		} else {
-			sb.WriteString(errStr)
-		}
+		sb.WriteString(errStr)
 	}
 
 	if err != nil {

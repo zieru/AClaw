@@ -692,6 +692,26 @@ func (o *Orchestrator) ProcessMessage(ctx context.Context, req UserRequest) (res
 	}
 	tracker := NewProgressTracker(req.OnProgress)
 
+	// TokenGuard telemetry counters
+	var (
+		tgToolCalls  int
+		tgRawBytes   int
+		tgShownBytes int
+		tgSpillCount int
+		tgElidedMsgs int
+	)
+	defer func() {
+		if tgToolCalls == 0 {
+			return
+		}
+		pct := 0
+		if tgRawBytes > 0 {
+			pct = (tgRawBytes - tgShownBytes) * 100 / tgRawBytes
+		}
+		log.Printf("📊 [TokenGuard] tool_calls=%d raw=%dB shown=%dB hemat=%d%% (~%d→%d token) spill=%d elided=%d",
+			tgToolCalls, tgRawBytes, tgShownBytes, pct, tgRawBytes/4, tgShownBytes/4, tgSpillCount, tgElidedMsgs)
+	}()
+
 	apiCallMax, retryMax := getOrchestratorTimeouts()
 
 	maxTurns := 8
@@ -699,6 +719,10 @@ func (o *Orchestrator) ProcessMessage(ctx context.Context, req UserRequest) (res
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
+
+		// Hide stale tool outputs in history before building the prompt
+		tgKeep, tgMin := toolHistorySettings()
+		tgElidedMsgs += elideOldToolOutputs(messages, tgKeep, tgMin)
 
 		// Run Token Saver RTK / Caveman compression pipeline
 		compressedMsgs, saverReport := tokensaver.CompressMessages(messages, policy.TokenSaverMode, policy.MaxTokens*4)
@@ -1032,7 +1056,22 @@ func (o *Orchestrator) ProcessMessage(ctx context.Context, req UserRequest) (res
 			}
 
 			tracker.CompleteStep(toolDesc, toolErr)
+			// Extract attachments from the raw output before it gets truncated.
 			extractAttachments(toolOut)
+
+			// Deterministic output filter: head+tail lines, long-line cap, spill-to-file.
+			filterRes := tools.FilterToolOutput(tc.Name, toolOut)
+			tgToolCalls++
+			tgRawBytes += filterRes.RawBytes
+			tgShownBytes += filterRes.FilteredBytes
+			if filterRes.SpillPath != "" {
+				tgSpillCount++
+			}
+			if filterRes.Truncated {
+				log.Printf("📊 [TokenGuard] tool=%s raw=%dB shown=%dB lines=%d/%d spill=%s",
+					tc.Name, filterRes.RawBytes, filterRes.FilteredBytes, filterRes.ShownLines, filterRes.TotalLines, filterRes.SpillPath)
+			}
+			toolOut = filterRes.Output
 
 			// Pre-compress tool output before appending to message history
 			compressedToolOut := tokensaver.CompressContent(toolOut, policy.TokenSaverMode)
@@ -1069,6 +1108,8 @@ func (o *Orchestrator) ProcessMessage(ctx context.Context, req UserRequest) (res
 			Content: "Berdasarkan seluruh hasil dan data yang telah diperoleh dari eksekusi tool di atas, berikan kesimpulan analisis lengkap, terstruktur, dan jawaban akhirmu sekarang secara jelas dalam format teks.",
 		})
 
+		tgKeepS, tgMinS := toolHistorySettings()
+		tgElidedMsgs += elideOldToolOutputs(synthMsgs, tgKeepS, tgMinS)
 		synthCompressedMsgs, synthSaverReport := tokensaver.CompressMessages(synthMsgs, policy.TokenSaverMode, policy.MaxTokens*4)
 		totalTokensSaved += synthSaverReport.TokensSaved
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"strings"
 	"sync"
 	"time"
@@ -448,6 +449,8 @@ func (s *SubagentTool) executeSingleTask(ctx context.Context, task SubTask, mode
 	defer cancel()
 
 	for turn := 0; turn < maxTurns; turn++ {
+		keepRecent, minChars := toolHistorySettings()
+		elideOldToolOutputs(messages, keepRecent, minChars)
 		compressedMsgs, _ := tokensaver.CompressMessages(messages, "auto", tokenBudget*4)
 
 		chatReq := provider.ChatRequest{
@@ -546,6 +549,13 @@ func (s *SubagentTool) executeSingleTask(ctx context.Context, task SubTask, mode
 					sTag = sTag[idx+endIdx+1:]
 				}
 			}
+			// Bound tool output before feeding it back to the sub-agent LLM.
+			filterRes := tools.FilterToolOutput(tc.Name, toolOut)
+			if filterRes.Truncated {
+				log.Printf("📊 [TokenGuard] subagent=%s tool=%s raw=%dB shown=%dB lines=%d/%d spill=%s",
+					role, tc.Name, filterRes.RawBytes, filterRes.FilteredBytes, filterRes.ShownLines, filterRes.TotalLines, filterRes.SpillPath)
+			}
+			toolOut = filterRes.Output
 			toolMsg := provider.ChatMessage{
 				Role:       provider.RoleTool,
 				Name:       tc.Name,
@@ -881,4 +891,3 @@ func firstConcreteProviderModel(p provider.Provider) string {
 	}
 	return ""
 }
-

@@ -46,6 +46,16 @@ type AppConfig struct {
 		DefaultMode string `yaml:"default_mode"` // off, auto, aggressive, caveman
 	} `yaml:"token_saver"`
 
+	ToolOutput struct {
+		MaxLines          int    `yaml:"max_lines"`           // max lines sent to LLM per tool output (head+tail)
+		MaxLineLen        int    `yaml:"max_line_len"`        // max chars per single line
+		SpillDir          string `yaml:"spill_dir"`           // dir for full tool output files
+		SpillTTLHours     int    `yaml:"spill_ttl_hours"`     // auto-cleanup age for spill files
+		DisableSpill      bool   `yaml:"disable_spill"`       // disable writing full output to disk
+		DisableElideOld   bool   `yaml:"disable_elide_old"`   // disable hiding old tool results in history
+		KeepRecentResults int    `yaml:"keep_recent_results"` // recent tool outputs kept full in history
+	} `yaml:"tool_output"`
+
 	Streaming struct {
 		Enabled         bool   `yaml:"enabled"`          // Enable/disable streaming globally
 		ThinkingEnabled bool   `yaml:"thinking_enabled"` // Show thinking/reasoning process
@@ -224,7 +234,7 @@ type SearchConfig struct {
 type TavilyConfig struct {
 	APIKey        string `yaml:"api_key" json:"api_key"`
 	BaseURL       string `yaml:"base_url" json:"base_url"`
-	SearchDepth   string `yaml:"search_depth" json:"search_depth"`   // "basic" or "advanced"
+	SearchDepth   string `yaml:"search_depth" json:"search_depth"`     // "basic" or "advanced"
 	IncludeAnswer bool   `yaml:"include_answer" json:"include_answer"` // include quick AI answer
 }
 
@@ -287,6 +297,11 @@ func Load(configPath string) (*AppConfig, error) {
 		cfg.ProxyPool.Enabled = true
 		cfg.ProxyPool.Strategy = "round-robin"
 		cfg.TokenSaver.DefaultMode = "auto"
+		cfg.ToolOutput.MaxLines = 160
+		cfg.ToolOutput.MaxLineLen = 500
+		cfg.ToolOutput.SpillDir = "/tmp/aclaw"
+		cfg.ToolOutput.SpillTTLHours = 24
+		cfg.ToolOutput.KeepRecentResults = 2
 		cfg.Streaming.Enabled = true
 		cfg.Streaming.ThinkingEnabled = true
 		cfg.Streaming.ThinkingDisplay = "full"

@@ -27,6 +27,16 @@ proxy_pool:
 token_saver:
   default_mode: "auto" # auto (RTK), aggressive, caveman, off
 
+# Tool output filtering (hemat token konteks)
+tool_output:
+  max_lines: 160            # maksimal baris per output tool yang dikirim ke LLM (kepala + ekor)
+  max_line_len: 500         # maksimal karakter per baris
+  spill_dir: "/tmp/aclaw"   # lokasi file output lengkap
+  spill_ttl_hours: 24       # auto-cleanup file output lebih lama dari ini
+  disable_spill: false      # true = jangan simpan output lengkap ke file
+  disable_elide_old: false  # true = jangan sembunyikan hasil tool lama di riwayat
+  keep_recent_results: 2    # jumlah hasil tool terbaru yang tetap utuh di riwayat
+
 # Streaming & Thinking Configuration
 streaming:
   enabled: true              # Enable/disable streaming response secara global
