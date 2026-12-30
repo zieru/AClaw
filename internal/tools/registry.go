@@ -84,5 +84,10 @@ func (r *Registry) Execute(ctx context.Context, name string, args map[string]int
 	if !ok {
 		return "", fmt.Errorf("tool '%s' tidak ditemukan", name)
 	}
+	if name == "bash_exec" {
+		if err := gateBashApproval(ctx, args); err != nil {
+			return "", err
+		}
+	}
 	return tool.Execute(ctx, args)
 }

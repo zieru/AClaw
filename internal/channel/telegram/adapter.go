@@ -29,16 +29,17 @@ import (
 )
 
 type BotAdapter struct {
-	channelID      string
-	name           string
-	token          string
-	bot            *tele.Bot
-	orchestrator   *agent.Orchestrator
-	db             *storage.DB
-	promptManager  *tgprompt.PromptManager
-	activeTasks    sync.Map
-	pendingOptions sync.Map
-	stopChan       chan struct{}
+	channelID       string
+	name            string
+	token           string
+	bot             *tele.Bot
+	orchestrator    *agent.Orchestrator
+	db              *storage.DB
+	promptManager   *tgprompt.PromptManager
+	approvalManager *tgprompt.ApprovalManager
+	activeTasks     sync.Map
+	pendingOptions  sync.Map
+	stopChan        chan struct{}
 }
 
 func NewBotAdapter(channelID, name, token string, orch *agent.Orchestrator, db *storage.DB) (*BotAdapter, error) {
@@ -53,14 +54,15 @@ func NewBotAdapter(channelID, name, token string, orch *agent.Orchestrator, db *
 	}
 
 	return &BotAdapter{
-		channelID:     channelID,
-		name:          name,
-		token:         token,
-		bot:           bot,
-		orchestrator:  orch,
-		db:            db,
-		promptManager: tgprompt.NewPromptManager(bot),
-		stopChan:      make(chan struct{}),
+		channelID:       channelID,
+		name:            name,
+		token:           token,
+		bot:             bot,
+		orchestrator:    orch,
+		db:              db,
+		promptManager:   tgprompt.NewPromptManager(bot),
+		approvalManager: tgprompt.NewApprovalManager(bot, db, channelID),
+		stopChan:        make(chan struct{}),
 	}, nil
 }
 
@@ -116,6 +118,7 @@ func (a *BotAdapter) registerHandlers() {
 	a.bot.Handle("/setsudo", a.handleSetSudo)
 	a.bot.Handle("/password", a.handleSetSudo)
 	a.bot.Handle("/clearsudo", a.handleClearSudo)
+	a.bot.Handle("/approvals", a.handleApprovals)
 	a.bot.Handle("/retry", a.handleRetry)
 	a.bot.Handle("/stop", a.handleStop)
 	a.bot.Handle("/cancel", a.handleStop)
@@ -155,6 +158,12 @@ func (a *BotAdapter) registerHandlers() {
 		if strings.HasPrefix(data, "reset_session") {
 			_ = c.Respond(&tele.CallbackResponse{Text: "✨ Mereset sesi percakapan..."})
 			return a.handleNew(c)
+		}
+		if strings.HasPrefix(data, "apv_") {
+			if a.approvalManager != nil {
+				return a.approvalManager.HandleCallback(c, data)
+			}
+			return c.Respond(&tele.CallbackResponse{Text: "⚠️ Approval manager tidak tersedia."})
 		}
 		if strings.HasPrefix(data, "act_") {
 			return a.handleActionCallback(c, data)
@@ -363,6 +372,9 @@ func (a *BotAdapter) executePrompt(c tele.Context, replyTo *tele.Message, userPr
 
 	prompter := a.promptManager.ForUser(c.Chat().ID, c.Sender().ID)
 	ctx = tools.WithPasswordPrompter(ctx, prompter)
+	if a.approvalManager != nil {
+		ctx = tools.WithApprovalPrompter(ctx, a.approvalManager.ForUser(c.Chat().ID, c.Sender().ID))
+	}
 
 	resp, err := a.orchestrator.ProcessMessage(ctx, agent.UserRequest{
 		ChannelType:    "telegram",
@@ -622,6 +634,20 @@ func (a *BotAdapter) handleClearSudo(c tele.Context) error {
 	tools.ClearSudoSession(strconv.FormatInt(c.Chat().ID, 10))
 	tools.ClearSudoSession(strconv.FormatInt(c.Sender().ID, 10))
 	return c.Send("🔒 <b>Sesi Sudo Dibersihkan</b>\n\nPassword sudo yang tersimpan di memori telah dihapus.", tele.ModeHTML)
+}
+
+func (a *BotAdapter) handleApprovals(c tele.Context) error {
+	if a.approvalManager == nil {
+		return c.Send("⚠️ Approval manager belum tersedia.", tele.ModeHTML)
+	}
+	n, err := a.approvalManager.ClearForUser(c.Chat().ID, c.Sender().ID)
+	if err != nil {
+		return c.Send(fmt.Sprintf("❌ Gagal menghapus daftar izin: %v", err), tele.ModeHTML)
+	}
+	if n == 0 {
+		return c.Send("ℹ️ Tidak ada izin <b>Selalu Izinkan</b> yang tersimpan untuk Anda di chat ini.", tele.ModeHTML)
+	}
+	return c.Send(fmt.Sprintf("🧹 <b>%d izin \"Selalu Izinkan\" dihapus.</b>\n\nAksi sensitif berikutnya akan kembali meminta konfirmasi.", n), tele.ModeHTML)
 }
 
 func (a *BotAdapter) handleSetSudo(c tele.Context) error {

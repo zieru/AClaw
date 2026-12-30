@@ -351,6 +351,10 @@ func (o *Orchestrator) ProcessMessage(ctx context.Context, req UserRequest) (res
 			ModelUsed:    "deterministic",
 		}, nil
 	}
+	// Channel GraPARI tetap as-is: gate konfirmasi aksi sensitif tidak berlaku di sana.
+	if isGrapariOnly {
+		ctx = tools.WithApprovalDisabled(ctx)
+	}
 
 	// 1. Resolve Governance Policy (Hierarchical: Chat -> Channel -> Global -> Default)
 	policy := o.db.GetResolvedPolicy(req.ChannelID, req.ChatID)
@@ -1537,4 +1541,3 @@ func runWithIdleAttempt(ctx context.Context, pm *provider.Manager, provToCall st
 	}
 	return pm.GenerateWithFallback(attemptCtx, provToCall, req)
 }
-

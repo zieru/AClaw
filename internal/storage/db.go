@@ -149,6 +149,16 @@ func Open(dbPath string) (*DB, error) {
 	)`)
 	_, _ = db.Exec("CREATE INDEX IF NOT EXISTS idx_model_catalog_vision ON model_catalog(supports_vision)")
 	_, _ = db.Exec("CREATE INDEX IF NOT EXISTS idx_model_catalog_audio_out ON model_catalog(supports_audio_out)")
+	_, _ = db.Exec(`CREATE TABLE IF NOT EXISTS approval_allowlist (
+		channel_id TEXT NOT NULL,
+		chat_id TEXT NOT NULL,
+		user_id TEXT NOT NULL,
+		tool TEXT NOT NULL,
+		args_hash TEXT NOT NULL,
+		label TEXT NOT NULL DEFAULT '',
+		created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+		PRIMARY KEY (channel_id, chat_id, user_id, tool, args_hash)
+	)`)
 	_, _ = db.Exec("ALTER TABLE memories ADD COLUMN is_promoted INTEGER NOT NULL DEFAULT 0")
 	_, _ = db.Exec("CREATE INDEX IF NOT EXISTS idx_memories_promoted ON memories(scope, scope_id, is_promoted)")
 
@@ -170,47 +180,47 @@ func (d *DB) Close() error {
 // --- Models ---
 
 type PolicyRecord struct {
-	ID                  string    `json:"id"`
-	Scope               string    `json:"scope"`    // 'global', 'channel', 'chat'
-	ScopeID             string    `json:"scope_id"` // 'system', channel_id, or chat_id
-	MaxUploadFileMB     int       `json:"max_upload_file_mb"`
-	MaxTokens           int       `json:"max_tokens"`
-	MaxHistoryTurns     int       `json:"max_history_turns"`
-	AutoCompaction      bool      `json:"auto_compaction"`
-	CompactionThreshold int       `json:"compaction_threshold"`
-	ModelOverride       string    `json:"model_override"`
-	FooterMode          string    `json:"footer_mode"`         // 'off', 'tokens', 'full'
-	TokenSaverMode      string    `json:"token_saver_mode"`    // 'off', 'auto', 'aggressive', 'caveman'
-	ProxyPoolEnabled    bool      `json:"proxy_pool_enabled"`
-	StreamingEnabled    bool      `json:"streaming_enabled"`   // Enable streaming for this scope
-	ThinkingEnabled     bool      `json:"thinking_enabled"`    // Enable thinking display
-	ThinkingDisplay     string    `json:"thinking_display"`    // 'full', 'summary', 'hidden'
-	ThinkingLevel       string    `json:"thinking_level"`      // 'none', 'low', 'medium', 'high'
-	TimeoutAPISeconds   int       `json:"timeout_api_seconds"` // 0 = default config
-	TimeoutHandlerSec   int       `json:"timeout_handler_seconds"` // 0 = default config
-	MaxAuditLogs        int       `json:"max_audit_logs"`      // Max rows for rotation, default 5000
-	TokenBudget         int       `json:"token_budget"`        // 0 = default
-	ResponseCacheEnabled bool     `json:"response_cache_enabled"` // Toggle local response caching
-	ResponseCacheTTLSec int       `json:"response_cache_ttl_sec"` // TTL in seconds (default 1800)
-	FallbackVisionModel string    `json:"fallback_vision_model"` // Fallback model if current model does not support image/vision
-	FallbackAudioModel  string    `json:"fallback_audio_model"`  // Fallback model if current model does not support audio/TTS
-	UpdatedAt           time.Time `json:"updated_at"`
+	ID                   string    `json:"id"`
+	Scope                string    `json:"scope"`    // 'global', 'channel', 'chat'
+	ScopeID              string    `json:"scope_id"` // 'system', channel_id, or chat_id
+	MaxUploadFileMB      int       `json:"max_upload_file_mb"`
+	MaxTokens            int       `json:"max_tokens"`
+	MaxHistoryTurns      int       `json:"max_history_turns"`
+	AutoCompaction       bool      `json:"auto_compaction"`
+	CompactionThreshold  int       `json:"compaction_threshold"`
+	ModelOverride        string    `json:"model_override"`
+	FooterMode           string    `json:"footer_mode"`      // 'off', 'tokens', 'full'
+	TokenSaverMode       string    `json:"token_saver_mode"` // 'off', 'auto', 'aggressive', 'caveman'
+	ProxyPoolEnabled     bool      `json:"proxy_pool_enabled"`
+	StreamingEnabled     bool      `json:"streaming_enabled"`       // Enable streaming for this scope
+	ThinkingEnabled      bool      `json:"thinking_enabled"`        // Enable thinking display
+	ThinkingDisplay      string    `json:"thinking_display"`        // 'full', 'summary', 'hidden'
+	ThinkingLevel        string    `json:"thinking_level"`          // 'none', 'low', 'medium', 'high'
+	TimeoutAPISeconds    int       `json:"timeout_api_seconds"`     // 0 = default config
+	TimeoutHandlerSec    int       `json:"timeout_handler_seconds"` // 0 = default config
+	MaxAuditLogs         int       `json:"max_audit_logs"`          // Max rows for rotation, default 5000
+	TokenBudget          int       `json:"token_budget"`            // 0 = default
+	ResponseCacheEnabled bool      `json:"response_cache_enabled"`  // Toggle local response caching
+	ResponseCacheTTLSec  int       `json:"response_cache_ttl_sec"`  // TTL in seconds (default 1800)
+	FallbackVisionModel  string    `json:"fallback_vision_model"`   // Fallback model if current model does not support image/vision
+	FallbackAudioModel   string    `json:"fallback_audio_model"`    // Fallback model if current model does not support audio/TTS
+	UpdatedAt            time.Time `json:"updated_at"`
 }
 
 type ModelCatalogRecord struct {
-	ModelID          string    `json:"model_id"`
-	RawID            string    `json:"raw_id"`
-	DisplayName      string    `json:"display_name"`
-	ProviderFamily   string    `json:"provider_family"`
-	Modality         string    `json:"modality"`
-	SupportsVision   bool      `json:"supports_vision"`
-	SupportsAudioIn  bool      `json:"supports_audio_in"`
-	SupportsAudioOut bool      `json:"supports_audio_out"`
-	SupportsTools    bool      `json:"supports_tools"`
-	SupportsReasoning bool     `json:"supports_reasoning"`
-	ContextLength    int       `json:"context_length"`
-	IsCustom         bool      `json:"is_custom"`
-	UpdatedAt        time.Time `json:"updated_at"`
+	ModelID           string    `json:"model_id"`
+	RawID             string    `json:"raw_id"`
+	DisplayName       string    `json:"display_name"`
+	ProviderFamily    string    `json:"provider_family"`
+	Modality          string    `json:"modality"`
+	SupportsVision    bool      `json:"supports_vision"`
+	SupportsAudioIn   bool      `json:"supports_audio_in"`
+	SupportsAudioOut  bool      `json:"supports_audio_out"`
+	SupportsTools     bool      `json:"supports_tools"`
+	SupportsReasoning bool      `json:"supports_reasoning"`
+	ContextLength     int       `json:"context_length"`
+	IsCustom          bool      `json:"is_custom"`
+	UpdatedAt         time.Time `json:"updated_at"`
 }
 
 type ProxyNodeRecord struct {
@@ -379,7 +389,6 @@ func (c *ChannelRecord) SetGrapariOnly(val bool) {
 	c.SettingsJSON = string(data)
 }
 
-
 type CronJobRecord struct {
 	ID            string     `json:"id"`
 	Name          string     `json:"name"`
@@ -428,7 +437,7 @@ type MemoryRecord struct {
 // MemoryItemRecord represents an OmniRoute-compatible full memory entry
 type MemoryItemRecord struct {
 	ID             string                 `json:"id"`
-	Type           string                 `json:"type"` // factual, episodic, procedural, semantic
+	Type           string                 `json:"type"`  // factual, episodic, procedural, semantic
 	Scope          string                 `json:"scope"` // global, channel, user
 	ScopeID        string                 `json:"scope_id"`
 	SessionID      string                 `json:"session_id,omitempty"`
@@ -491,7 +500,7 @@ func (d *DB) GetPolicy(scope, scopeID string) (*PolicyRecord, error) {
 		       COALESCE(fallback_vision_model, ''), COALESCE(fallback_audio_model, ''),
 		       updated_at 
 		FROM channel_policies WHERE scope = ? AND scope_id = ?`, scope, scopeID).
-		Scan(&p.ID, &p.Scope, &p.ScopeID, &p.MaxUploadFileMB, &p.MaxTokens, &p.MaxHistoryTurns, &autoCompInt, &p.CompactionThreshold, 
+		Scan(&p.ID, &p.Scope, &p.ScopeID, &p.MaxUploadFileMB, &p.MaxTokens, &p.MaxHistoryTurns, &autoCompInt, &p.CompactionThreshold,
 			&p.ModelOverride, &p.FooterMode, &p.TokenSaverMode, &proxyPoolInt,
 			&streamingInt, &thinkingInt, &p.ThinkingDisplay, &p.ThinkingLevel,
 			&p.TimeoutAPISeconds, &p.TimeoutHandlerSec, &p.MaxAuditLogs, &p.TokenBudget,
@@ -1184,6 +1193,52 @@ func (d *DB) SetChannelToolPerm(channelID, toolName string, isAllowed bool) erro
 	`
 	_, err := d.db.Exec(query, channelID, toolName, allowedInt)
 	return err
+}
+
+// --- Approval Allowlist Operations ---
+
+// IsApprovalAllowed checks whether the exact sensitive action was previously always-allowed
+// for this channel/chat/user.
+func (d *DB) IsApprovalAllowed(channelID, chatID, userID, tool, argsHash string) (bool, error) {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	var count int
+	err := d.db.QueryRow(
+		"SELECT COUNT(1) FROM approval_allowlist WHERE channel_id=? AND chat_id=? AND user_id=? AND tool=? AND args_hash=?",
+		channelID, chatID, userID, tool, argsHash,
+	).Scan(&count)
+	if err != nil {
+		return false, err
+	}
+	return count > 0, nil
+}
+
+// AddApprovalAllowlist persists an always-allow rule for the exact action.
+func (d *DB) AddApprovalAllowlist(channelID, chatID, userID, tool, argsHash, label string) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	_, err := d.db.Exec(
+		`INSERT INTO approval_allowlist (channel_id, chat_id, user_id, tool, args_hash, label)
+		 VALUES (?, ?, ?, ?, ?, ?)
+		 ON CONFLICT(channel_id, chat_id, user_id, tool, args_hash) DO UPDATE SET label=excluded.label, created_at=CURRENT_TIMESTAMP`,
+		channelID, chatID, userID, tool, argsHash, label,
+	)
+	return err
+}
+
+// ClearApprovalAllowlist removes all always-allow rules for a user in a chat. Returns rows removed.
+func (d *DB) ClearApprovalAllowlist(channelID, chatID, userID string) (int64, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	res, err := d.db.Exec(
+		"DELETE FROM approval_allowlist WHERE channel_id=? AND chat_id=? AND user_id=?",
+		channelID, chatID, userID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	return n, nil
 }
 
 // --- Cron Operations ---
@@ -2870,4 +2925,3 @@ func (d *DB) SetFallbackAudioModel(scope, scopeID, model string) error {
 	p.FallbackAudioModel = model
 	return d.SavePolicy(p)
 }
-

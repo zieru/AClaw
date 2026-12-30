@@ -42,6 +42,7 @@ func (a *AdminBot) registerRoutes() {
 	a.bot.Handle("/stop", a.handleStop)
 	a.bot.Handle("/cancel", a.handleStop)
 	a.bot.Handle("/setsudo", a.handleSetSudo)
+	a.bot.Handle("/approvals", a.handleApprovals)
 	a.bot.Handle("/password", a.handleSetSudo)
 	a.bot.Handle("/clearsudo", a.handleClearSudo)
 	a.bot.Handle("/restartg3a", a.handleRestartG3A)

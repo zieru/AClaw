@@ -24,6 +24,20 @@ import (
 )
 
 // handleDirectChat processes direct PM messages to the admin bot using the Agent Orchestrator
+func (a *AdminBot) handleApprovals(c tele.Context) error {
+	if a.approvalManager == nil {
+		return c.Send("⚠️ Approval manager belum tersedia.", tele.ModeHTML)
+	}
+	n, err := a.approvalManager.ClearForUser(c.Chat().ID, c.Sender().ID)
+	if err != nil {
+		return c.Send(fmt.Sprintf("❌ Gagal menghapus daftar izin: %v", err), tele.ModeHTML)
+	}
+	if n == 0 {
+		return c.Send("ℹ️ Tidak ada izin <b>Selalu Izinkan</b> yang tersimpan untuk Anda di chat ini.", tele.ModeHTML)
+	}
+	return c.Send(fmt.Sprintf("🧹 <b>%d izin \"Selalu Izinkan\" dihapus.</b>\n\nAksi sensitif berikutnya akan kembali meminta konfirmasi.", n), tele.ModeHTML)
+}
+
 func (a *AdminBot) handleDirectChat(c tele.Context, msg string) error {
 	return a.handleDirectChatWithMediaAndReply(c, nil, msg, nil, 0)
 }
@@ -80,6 +94,9 @@ func (a *AdminBot) handleDirectChatWithMediaAndReply(c tele.Context, replyTo *te
 	if a.promptManager != nil {
 		prompter := a.promptManager.ForUser(c.Chat().ID, c.Sender().ID)
 		ctx = tools.WithPasswordPrompter(ctx, prompter)
+	}
+	if a.approvalManager != nil {
+		ctx = tools.WithApprovalPrompter(ctx, a.approvalManager.ForUser(c.Chat().ID, c.Sender().ID))
 	}
 
 	resp, err := a.orchestrator.ProcessMessage(ctx, agent.UserRequest{

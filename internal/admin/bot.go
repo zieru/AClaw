@@ -23,41 +23,42 @@ import (
 )
 
 type AdminBot struct {
-	bot          *tele.Bot
-	db           *storage.DB
-	cfg          *config.AppConfig
-	mdLoader     *agent.MDLoader
-	orchestrator *agent.Orchestrator
-	scheduler    *cron.Scheduler
-	toolRegistry *tools.Registry
-	provManager  *provider.Manager
-	memManager   *memory.Manager
-	sessManager  *memory.SessionManager
-	proxyPool    *proxy.Pool
-	checkinSvc   *checkin.Service
+	bot            *tele.Bot
+	db             *storage.DB
+	cfg            *config.AppConfig
+	mdLoader       *agent.MDLoader
+	orchestrator   *agent.Orchestrator
+	scheduler      *cron.Scheduler
+	toolRegistry   *tools.Registry
+	provManager    *provider.Manager
+	memManager     *memory.Manager
+	sessManager    *memory.SessionManager
+	proxyPool      *proxy.Pool
+	checkinSvc     *checkin.Service
 	activeTasks    sync.Map
 	pendingOptions sync.Map
 
-	modelUI      *ModelUI
-	limitsUI     *LimitsUI
-	providerUI   *ProviderUI
-	wizard       *ProviderWizard
-	comboUI      *ComboUI
-	comboWizard  *ComboWizard
-	channelUI    *ChannelUI
-	proxyUI      *ProxyUIHandler
-	tokenSaverUI *TokenSaverUIHandler
-	mdUI         *MDUI
-	cronUI       *CronUI
-	memoryUI     *MemoryUI
-	auditUI      *AuditUI
-	updateUI     *UpdateUI
-	checkinUI    *CheckinUI
-	topicUI      *TopicUI
-	webAdminUI   *WebAdminUI
-	searchUI      *SearchUIHandler
-	bifrostUI     *BifrostUIHandler
-	promptManager *tgprompt.PromptManager
+	modelUI         *ModelUI
+	limitsUI        *LimitsUI
+	providerUI      *ProviderUI
+	wizard          *ProviderWizard
+	comboUI         *ComboUI
+	comboWizard     *ComboWizard
+	channelUI       *ChannelUI
+	proxyUI         *ProxyUIHandler
+	tokenSaverUI    *TokenSaverUIHandler
+	mdUI            *MDUI
+	cronUI          *CronUI
+	memoryUI        *MemoryUI
+	auditUI         *AuditUI
+	updateUI        *UpdateUI
+	checkinUI       *CheckinUI
+	topicUI         *TopicUI
+	webAdminUI      *WebAdminUI
+	searchUI        *SearchUIHandler
+	bifrostUI       *BifrostUIHandler
+	promptManager   *tgprompt.PromptManager
+	approvalManager *tgprompt.ApprovalManager
 	grapariApproval *GrapariApprovalManager
 }
 
@@ -109,25 +110,26 @@ func NewAdminBot(
 		proxyPool:    pool,
 		checkinSvc:   checkinSvc,
 
-		modelUI:      NewModelUI(db, pm),
-		limitsUI:     NewLimitsUI(db, pm),
-		providerUI:   NewProviderUI(db, pm, pool),
-		wizard:       NewProviderWizard(db, pm, pool, bot),
-		comboUI:      NewComboUI(db, pm),
-		comboWizard:  NewComboWizard(db, pm, bot),
-		channelUI:    NewChannelUI(db, tr),
-		proxyUI:      NewProxyUIHandler(db, pool),
-		tokenSaverUI: NewTokenSaverUIHandler(db),
-		mdUI:         NewMDUI(loader, db, bot),
-		cronUI:       NewCronUI(db, sched),
-		memoryUI:     NewMemoryUI(db, mm, sm),
-		auditUI:      NewAuditUI(db),
-		updateUI:     NewUpdateUI(cfg, bot),
-		checkinUI:    NewCheckinUI(db, checkinSvc),
-		topicUI:      NewTopicUI(db, sm, bot),
-		searchUI:     NewSearchUIHandler(cfg, db),
-		bifrostUI:    NewBifrostUIHandler(db, bot),
-		promptManager: tgprompt.NewPromptManager(bot),
+		modelUI:         NewModelUI(db, pm),
+		limitsUI:        NewLimitsUI(db, pm),
+		providerUI:      NewProviderUI(db, pm, pool),
+		wizard:          NewProviderWizard(db, pm, pool, bot),
+		comboUI:         NewComboUI(db, pm),
+		comboWizard:     NewComboWizard(db, pm, bot),
+		channelUI:       NewChannelUI(db, tr),
+		proxyUI:         NewProxyUIHandler(db, pool),
+		tokenSaverUI:    NewTokenSaverUIHandler(db),
+		mdUI:            NewMDUI(loader, db, bot),
+		cronUI:          NewCronUI(db, sched),
+		memoryUI:        NewMemoryUI(db, mm, sm),
+		auditUI:         NewAuditUI(db),
+		updateUI:        NewUpdateUI(cfg, bot),
+		checkinUI:       NewCheckinUI(db, checkinSvc),
+		topicUI:         NewTopicUI(db, sm, bot),
+		searchUI:        NewSearchUIHandler(cfg, db),
+		bifrostUI:       NewBifrostUIHandler(db, bot),
+		promptManager:   tgprompt.NewPromptManager(bot),
+		approvalManager: tgprompt.NewApprovalManager(bot, db, "admin"),
 		grapariApproval: InitGrapariApprovalManager(bot, db, cfg),
 	}
 

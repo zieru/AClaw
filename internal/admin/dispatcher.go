@@ -114,6 +114,14 @@ func (a *AdminBot) handleDynamicCallback(c tele.Context) error {
 	}
 	data := strings.TrimPrefix(cb.Data, "\f")
 
+	// Sensitive action approval cards (stay in originating chat)
+	if strings.HasPrefix(data, "apv_") {
+		if a.approvalManager != nil {
+			return a.approvalManager.HandleCallback(c, data)
+		}
+		return c.Respond(&tele.CallbackResponse{Text: "⚠️ Approval manager tidak tersedia."})
+	}
+
 	// Topic Callbacks
 	if strings.HasPrefix(data, "top_") {
 		return a.topicUI.HandleCallback(c, data)
