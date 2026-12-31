@@ -59,19 +59,54 @@ func CategoryOfTool(name string) string {
 	return "other"
 }
 
-// NormalizeCategory lowercases/trims a category argument.
+var categoryAliases = map[string]string{
+	"file":       "files",
+	"berkas":     "files",
+	"upload":     "files",
+	"ppt":        "office",
+	"pptx":       "office",
+	"powerpoint": "office",
+	"presentasi": "office",
+	"data":       "analytics",
+	"analytic":   "analytics",
+	"analysis":   "analytics",
+	"visit":      "analytics",
+	"g3a":        "analytics",
+	"chart":      "analytics",
+	"sop":        "grapari",
+	"telkomsel":  "grapari",
+	"terminal":   "system",
+	"bash":       "system",
+	"shell":      "system",
+	"password":   "system",
+	"memori":     "memory",
+	"waktu":      "datetime",
+	"time":       "datetime",
+	"date":       "datetime",
+	"search":     "web",
+	"internet":   "web",
+	"http":       "web",
+}
+
+// NormalizeCategory lowercases/trims a category argument and maps common
+// singular/typo aliases (e.g. "file" -> "files") to canonical categories.
 func NormalizeCategory(v interface{}) string {
+	cat := ""
 	switch x := v.(type) {
 	case string:
-		return strings.ToLower(strings.TrimSpace(x))
+		cat = strings.ToLower(strings.TrimSpace(x))
 	case []interface{}:
 		for _, item := range x {
 			if s, ok := item.(string); ok && strings.TrimSpace(s) != "" {
-				return strings.ToLower(strings.TrimSpace(s))
+				cat = strings.ToLower(strings.TrimSpace(s))
+				break
 			}
 		}
 	}
-	return ""
+	if alias, ok := categoryAliases[cat]; ok {
+		return alias
+	}
+	return cat
 }
 
 var guidelineSectionSplitter = regexp.MustCompile(`(?m)^(\d+\.\s+\*\*.*?\*\*:?)`)

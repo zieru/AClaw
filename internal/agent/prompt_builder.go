@@ -32,6 +32,7 @@ type PromptContext struct {
 	ThinkingEnabled bool
 	StreamMode      bool
 	AllowedTools    []tools.Tool
+	ToolCategories  []string
 	IsGrapariOnly   bool
 }
 
@@ -181,7 +182,13 @@ func (pb *PromptBuilder) BuildSystemPrompt(ctx PromptContext) (string, error) {
 			sb.WriteString("## Tool Discovery\n")
 			sb.WriteString("Tidak semua tool yang diizinkan dikirim sekaligus agar konteks hemat. Tool di luar daftar aktif tersedia lewat `discover_tools`. ")
 			sb.WriteString("Sebelum menyatakan sebuah kemampuan atau tool tidak tersedia, panggil `discover_tools(category=\"...\")` untuk mengaktifkan kategorinya, lalu panggil tool tersebut pada giliran berikutnya. ")
-			sb.WriteString("Jika memanggil tool yang belum aktif, sistem akan memberi petunjuk kategori yang perlu diaktifkan.\n\n")
+			if len(ctx.ToolCategories) > 0 {
+				sb.WriteString("Kategori yang tersedia (gunakan nama persis): `")
+				sb.WriteString(strings.Join(ctx.ToolCategories, "`, `"))
+				sb.WriteString("`. ")
+			}
+			sb.WriteString("Jika memanggil tool yang belum aktif, sistem akan memberi petunjuk kategori yang perlu diaktifkan. ")
+			sb.WriteString("PENTING: Jangan pernah menulis panggilan tool sebagai teks atau blok kode Markdown (misal ```go ...```); selalu gunakan mekanisme function calling yang sebenarnya.\n\n")
 		}
 	}
 

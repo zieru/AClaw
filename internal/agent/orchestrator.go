@@ -631,6 +631,10 @@ func (o *Orchestrator) ProcessMessage(ctx context.Context, req UserRequest) (res
 	// 7. Build Memory & System Prompt
 	memContext, _ := o.memoryManager.GetContextMemory(req.ChannelID, req.UserID, req.UserPrompt, isGrapariOnly)
 
+	var discoverCategories []string
+	if discoverTool != nil {
+		discoverCategories = discoverTool.AvailableCategories()
+	}
 	sysPrompt, err = o.promptBuilder.BuildSystemPrompt(PromptContext{
 		ChannelID:       req.ChannelID,
 		AgentRole:       req.PreferredRole,
@@ -645,6 +649,7 @@ func (o *Orchestrator) ProcessMessage(ctx context.Context, req UserRequest) (res
 		ThinkingEnabled: policy.ThinkingEnabled,
 		StreamMode:      policy.StreamingEnabled,
 		AllowedTools:    allowedTools,
+		ToolCategories:  discoverCategories,
 		IsGrapariOnly:   isGrapariOnly,
 	})
 	if err != nil {

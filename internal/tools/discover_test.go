@@ -38,6 +38,26 @@ func TestCategoryOfTool(t *testing.T) {
 	}
 }
 
+func TestNormalizeCategoryAliases(t *testing.T) {
+	cases := map[string]string{
+		"file":       "files",
+		"File":       "files",
+		"ppt":        "office",
+		"presentasi": "office",
+		"data":       "analytics",
+		"analytics":  "analytics",
+		"sop":        "grapari",
+		"waktu":      "datetime",
+		"unknown":    "unknown",
+		"":           "",
+	}
+	for in, want := range cases {
+		if got := NormalizeCategory(in); got != want {
+			t.Errorf("NormalizeCategory(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
 func TestDiscoverToolScopedToAllowedAndReturnsGuidelines(t *testing.T) {
 	allowed := []Tool{
 		&discStub{name: "pptx_tool", desc: "Buat pptx"},
