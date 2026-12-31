@@ -36,6 +36,8 @@ Aturan Ekstraksi:
 - Format 'key': snake_case yang deskriptif dan unik (contoh: 'preferensi_bahasa', 'kai_bypass_ssl', 'btc_monitor_config').
 - Format 'scope': 'user' (spesifik pengguna ini), 'channel' (grup/saluran kerja), atau 'global' (SOP umum untuk semua).
 - Jika ada pembaruan pada fakta lama, gunakan key yang sama agar ter-update.
+- JANGAN menyimpan klaim asisten tentang keterbatasan sistem, ketersediaan/non-aktifnya tool, atau alasan kegagalan (contoh: "send_file belum aktif", "pengiriman file belum didukung"). Itu bisa berupa halusinasi atau kondisi sementara, bukan fakta pengguna.
+- Hanya simpan fakta yang dinyatakan pengguna secara eksplisit atau hasil tugas yang sudah terverifikasi berhasil.
 - Respon WAJIB berupa JSON array valid tanpa teks pengantar, markdown codeblock opsional.
 
 Format Output:
