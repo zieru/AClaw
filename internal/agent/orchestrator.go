@@ -742,6 +742,7 @@ func (o *Orchestrator) ProcessMessage(ctx context.Context, req UserRequest) (res
 	apiCallMax, retryMax := getOrchestratorTimeouts()
 
 	maxTurns := 8
+	unfinishedTransitions := 0
 	for turn := 0; turn < maxTurns; turn++ {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
@@ -995,14 +996,16 @@ func (o *Orchestrator) ProcessMessage(ctx context.Context, req UserRequest) (res
 
 			// If the model produced an unfinished transitional message or explicitly says "Lanjutkan" / promises future action without calling a tool,
 			// and we still have turns left, don't stop prematurely! Prompt the model to execute the action immediately!
-			if isUnfinishedTransition(finalContent) && turn < maxTurns-1 {
+			if isUnfinishedTransition(finalContent) && turn < maxTurns-1 && unfinishedTransitions < 2 {
+				unfinishedTransitions++
+				log.Printf("🔄 [UnfinishedTransition] Model hanya menarasikan rencana (percobaan %d/2), memaksa eksekusi tool", unfinishedTransitions)
 				messages = append(messages, provider.ChatMessage{
 					Role:    provider.RoleAssistant,
 					Content: finalContent,
 				})
 				messages = append(messages, provider.ChatMessage{
 					Role:    provider.RoleUser,
-					Content: "Jangan hanya menarasikan rencana berikutnya atau berhenti dengan kata 'Lanjutkan'. Langsung eksekusi tindakan tersebut sekarang dengan memanggil tool yang diperlukan sampai tuntas!",
+					Content: buildUnfinishedTransitionPrompt(allowedTools),
 				})
 				tracker.SetCurrent("Melanjutkan eksekusi tindakan otomatis")
 				continue
@@ -1603,13 +1606,78 @@ func isUnfinishedTransition(content string) bool {
 	for _, phrase := range transitionalPhrases {
 		if strings.Contains(lower, phrase) {
 			// Ensure it's not already a finished summary
-			if !strings.Contains(lower, "kesimpulan") && !strings.Contains(lower, "selesai") && !strings.Contains(lower, "berhasil") {
+			if !isFinishedSummary(lower) {
 				return true
 			}
 		}
 	}
 
+	// Action promises / waiting-for-me phrases: the model says it will do the
+	// work instead of actually emitting a tool call. Treat as unfinished unless
+	// the same reply already reports completion.
+	promisePhrases := []string{
+		"saya akan memproses",
+		"saya akan memodifikasi",
+		"saya akan mengerjakan",
+		"saya akan membuat",
+		"saya akan menyiapkan",
+		"saya akan mengubah",
+		"saya akan menghapus",
+		"saya akan memeriksa",
+		"saya akan mengecek",
+		"saya akan menganalisis",
+		"saya akan menjalankan",
+		"saya akan mengunduh",
+		"saya akan mengirim",
+		"saya sedang memproses",
+		"saya sedang memodifikasi",
+		"saya sedang mengerjakan",
+		"saya sedang menyiapkan",
+		"saya sedang memeriksa",
+		"saya sedang mengecek",
+		"saya sedang menganalisis",
+		"saya sedang menjalankan",
+		"mohon tunggu sebentar",
+		"mohon tunggu",
+		"harap tunggu",
+		"tunggu sebentar",
+		"sebentar saya",
+		"sedang memodifikasi kodenya",
+		"sedang memproses file",
+	}
+	for _, phrase := range promisePhrases {
+		if strings.Contains(lower, phrase) && !isFinishedSummary(lower) {
+			return true
+		}
+	}
+
 	return false
+}
+
+func isFinishedSummary(lower string) bool {
+	return strings.Contains(lower, "kesimpulan") ||
+		strings.Contains(lower, "selesai") ||
+		strings.Contains(lower, "berhasil") ||
+		strings.Contains(lower, "sudah saya") ||
+		strings.Contains(lower, "telah saya")
+}
+
+// buildUnfinishedTransitionPrompt forces a model that only narrated a plan to
+// emit a concrete tool invocation. Some OpenAI-compatible routes ignore native
+// tool schemas, so the code-block form is requested explicitly and only tools
+// currently exposed to the model are listed.
+func buildUnfinishedTransitionPrompt(exposed []tools.Tool) string {
+	names := make([]string, 0, len(exposed))
+	for _, t := range exposed {
+		if t != nil {
+			names = append(names, t.Name())
+		}
+	}
+	allowed := "tidak ada"
+	if len(names) > 0 {
+		allowed = strings.Join(names, ", ")
+	}
+	return fmt.Sprintf("Jangan hanya menarasikan rencana, meminta pengguna menunggu, atau berhenti dengan kata 'Lanjutkan'. Eksekusi tindakan itu SEKARANG. Balas HANYA dengan satu blok kode Markdown berisi panggilan tool, tanpa teks lain. Tool yang boleh dipakai HANYA: %s. Format: ```python\\nnama_tool(param=\"nilai\")\\n```", allowed)
 }
 
 func getOrchestratorTimeouts() (apiCall time.Duration, retry time.Duration) {
