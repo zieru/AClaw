@@ -955,6 +955,17 @@ func (o *Orchestrator) ProcessMessage(ctx context.Context, req UserRequest) (res
 			finalThinking = resp.Thinking
 		}
 
+		// Compatibility fallback for OpenAI-compatible routes that ignore the
+		// native tools schema and print a tool call as a fenced code block.
+		if len(resp.ToolCalls) == 0 {
+			if tc, ok := parsePseudoToolCall(resp.Content, allowedTools); ok {
+				tc.ID = pseudoToolCallID(turn, 0)
+				resp.ToolCalls = []provider.ToolCall{tc}
+				resp.Content = ""
+				log.Printf("🧩 [PseudoToolCall] Membaca panggilan tool dari teks: %s", tc.Name)
+			}
+		}
+
 		if len(resp.ToolCalls) == 0 {
 			// No more tool calls; final response reached
 			finalContent = resp.Content
