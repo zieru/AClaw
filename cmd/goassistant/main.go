@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/signal"
 	"runtime"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -432,7 +433,8 @@ func main() {
 		}
 	}
 
-	// 8. Setup Message Dispatcher for Cron Scheduler
+	// 8. Setup Message Dispatcher for Cron Scheduler & Autonomous TaskRunner
+	var adminBot *admin.AdminBot
 	messageSender := func(channelType, targetID, text string) error {
 		if channelType == "whatsapp" && waMgr != nil {
 			for _, ad := range waMgr.ListAdapters() {
@@ -441,12 +443,37 @@ func main() {
 				}
 			}
 		}
+		if channelType == "telegram_admin" {
+			if adminBot == nil {
+				return fmt.Errorf("admin bot belum aktif")
+			}
+			cid, err := strconv.ParseInt(targetID, 10, 64)
+			if err != nil {
+				return fmt.Errorf("chat id admin tidak valid: %w", err)
+			}
+			_, err = adminBot.Bot().Send(&tele.Chat{ID: cid}, text)
+			return err
+		}
 		for _, ch := range activeChannels {
 			if ch.Type() == channelType {
 				return ch.SendMessage(targetID, text)
 			}
 		}
 		return fmt.Errorf("tidak ada channel aktif bertipe %s", channelType)
+	}
+
+	// 8b. Start Autonomous TaskRunner (Phase 2 agentic loop)
+	taskRunner := agent.NewTaskRunner(db, orchestrator, func(channelType, channelID, chatID, text string) error {
+		return messageSender(channelType, chatID, text)
+	})
+	agent.SetTaskRunner(taskRunner)
+	if cfg.Autonomous.Enabled {
+		taskRunner.Start(context.Background())
+		defer taskRunner.Stop()
+		log.Printf("🤖 Autonomous TaskRunner aktif (max_rounds=%d, max_tokens=%d, max_concurrent=%d)",
+			cfg.Autonomous.MaxRounds, cfg.Autonomous.MaxTokens, cfg.Autonomous.MaxConcurrent)
+	} else {
+		log.Println("ℹ️ Autonomous TaskRunner dinonaktifkan lewat konfigurasi (autonomous.enabled=false).")
 	}
 
 	// 9. Start Cron Scheduler
@@ -464,7 +491,6 @@ func main() {
 	defer checkinSvc.Stop()
 
 	// 10. Start Admin Control Plane Telegram Bot
-	var adminBot *admin.AdminBot
 	if cfg.AdminTelegram.BotToken != "" {
 		var err error
 		adminBot, err = admin.NewAdminBot(

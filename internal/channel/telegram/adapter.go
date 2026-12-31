@@ -119,6 +119,9 @@ func (a *BotAdapter) registerHandlers() {
 	a.bot.Handle("/password", a.handleSetSudo)
 	a.bot.Handle("/clearsudo", a.handleClearSudo)
 	a.bot.Handle("/approvals", a.handleApprovals)
+	a.bot.Handle("/task", a.handleTask)
+	a.bot.Handle("/tasks", a.handleTasks)
+	a.bot.Handle("/taskstop", a.handleTaskStop)
 	a.bot.Handle("/retry", a.handleRetry)
 	a.bot.Handle("/stop", a.handleStop)
 	a.bot.Handle("/cancel", a.handleStop)
@@ -770,6 +773,9 @@ func (a *BotAdapter) handleHelp(c tele.Context) error {
 		"• <code>/retry</code> - Coba lagi permintaan atau pesan terakhir\n" +
 		"• <code>/new</code> - Mulai sesi baru & reset riwayat percakapan aktif\n" +
 		"• <code>/stop</code> - Batalkan atau hentikan proses respon AI\n" +
+		"• <code>/task [tujuan]</code> - Jalankan tugas otonom di latar belakang\n" +
+		"• <code>/tasks</code> - Lihat daftar tugas otonom\n" +
+		"• <code>/taskstop [id]</code> - Hentikan tugas otonom\n" +
 		"• <code>/status</code> - Cek status percakapan dan konfigurasi sesi\n" +
 		"• <code>/help</code> - Tampilkan panduan ini"
 	return c.Send(text, tele.ModeHTML)

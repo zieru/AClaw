@@ -159,6 +159,39 @@ func Open(dbPath string) (*DB, error) {
 		created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
 		PRIMARY KEY (channel_id, chat_id, user_id, tool, args_hash)
 	)`)
+	_, _ = db.Exec(`CREATE TABLE IF NOT EXISTS autonomous_tasks (
+		id TEXT PRIMARY KEY,
+		channel_type TEXT NOT NULL,
+		channel_id TEXT NOT NULL,
+		chat_id TEXT NOT NULL,
+		user_id TEXT NOT NULL,
+		user_name TEXT NOT NULL DEFAULT '',
+		goal TEXT NOT NULL,
+		status TEXT NOT NULL DEFAULT 'pending',
+		max_rounds INTEGER NOT NULL DEFAULT 5,
+		max_tokens INTEGER NOT NULL DEFAULT 0,
+		rounds_used INTEGER NOT NULL DEFAULT 0,
+		tokens_used INTEGER NOT NULL DEFAULT 0,
+		current_step TEXT NOT NULL DEFAULT '',
+		last_summary TEXT NOT NULL DEFAULT '',
+		next_step TEXT NOT NULL DEFAULT '',
+		result TEXT NOT NULL DEFAULT '',
+		error TEXT NOT NULL DEFAULT '',
+		created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+		updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+	)`)
+	_, _ = db.Exec("CREATE INDEX IF NOT EXISTS idx_autonomous_tasks_chat ON autonomous_tasks(channel_id, chat_id, created_at)")
+	_, _ = db.Exec("CREATE INDEX IF NOT EXISTS idx_autonomous_tasks_status ON autonomous_tasks(status)")
+	_, _ = db.Exec(`CREATE TABLE IF NOT EXISTS autonomous_task_steps (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		task_id TEXT NOT NULL,
+		round_no INTEGER NOT NULL,
+		status TEXT NOT NULL DEFAULT '',
+		summary TEXT NOT NULL DEFAULT '',
+		tokens INTEGER NOT NULL DEFAULT 0,
+		created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+	)`)
+	_, _ = db.Exec("CREATE INDEX IF NOT EXISTS idx_autonomous_task_steps_task ON autonomous_task_steps(task_id, id)")
 	_, _ = db.Exec("ALTER TABLE memories ADD COLUMN is_promoted INTEGER NOT NULL DEFAULT 0")
 	_, _ = db.Exec("CREATE INDEX IF NOT EXISTS idx_memories_promoted ON memories(scope, scope_id, is_promoted)")
 

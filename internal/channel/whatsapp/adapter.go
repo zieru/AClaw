@@ -569,6 +569,83 @@ func (a *NativeAdapter) handleMessage(msg *events.Message) {
 		return
 	}
 
+	// Autonomous TaskRunner commands (/task, /tasks, /taskstop)
+	if strings.HasPrefix(lowerText, "/task") {
+		runner := agent.GetTaskRunner()
+		if runner == nil {
+			go func() { _ = a.SendMessage(chatID, "⚠️ TaskRunner otonom belum aktif di server ini.") }()
+			return
+		}
+		fields := strings.Fields(cleanText)
+		cmd := ""
+		if len(fields) > 0 {
+			cmd = strings.ToLower(strings.SplitN(fields[0], "@", 2)[0])
+		}
+		switch cmd {
+		case "/task":
+			goal := strings.TrimSpace(strings.TrimPrefix(cleanText, fields[0]))
+			if goal == "" {
+				go func() {
+					_ = a.SendMessage(chatID, "📌 Cara pakai: /task <tujuan lengkap>\nContoh: /task Cek log error terbaru lalu ringkas penyebabnya")
+				}()
+				return
+			}
+			rec, err := runner.Submit(agent.TaskSubmitRequest{
+				ChannelType: "whatsapp",
+				ChannelID:   a.channelID,
+				ChatID:      chatID,
+				UserID:      senderID,
+				UserName:    senderID,
+				Goal:        goal,
+			})
+			if err != nil {
+				go func() { _ = a.SendMessage(chatID, fmt.Sprintf("❌ Gagal memulai tugas otonom: %v", err)) }()
+				return
+			}
+			go func() {
+				_ = a.SendMessage(chatID, fmt.Sprintf("🚀 TUGAS OTONOM DIMULAI\n\n• ID: %s\n• Tujuan: %s\n• Maks ronde: %d\n• Budget token: %d\n\nPantau: /tasks • Hentikan: /taskstop %s",
+					rec.ID, truncateRunesForWA(rec.Goal, 200), rec.MaxRounds, rec.MaxTokens, rec.ID))
+			}()
+			return
+		case "/tasks":
+			list, err := runner.ListTasks(a.channelID, chatID, 8)
+			if err != nil {
+				go func() { _ = a.SendMessage(chatID, fmt.Sprintf("❌ Gagal mengambil daftar tugas: %v", err)) }()
+				return
+			}
+			go func() {
+				if len(list) == 0 {
+					_ = a.SendMessage(chatID, "ℹ️ Belum ada tugas otonom. Mulai dengan /task <tujuan>.")
+					return
+				}
+				var sb strings.Builder
+				sb.WriteString("*DAFTAR TUGAS OTONOM*\n\n")
+				for _, t := range list {
+					sb.WriteString(fmt.Sprintf("• %s — %s — ronde %d/%d — ~%d token\n  Tujuan: %s\n", t.ID, strings.ToUpper(t.Status), t.RoundsUsed, t.MaxRounds, t.TokensUsed, truncateRunesForWA(t.Goal, 90)))
+					if strings.TrimSpace(t.Result) != "" {
+						sb.WriteString(fmt.Sprintf("  Hasil: %s\n", truncateRunesForWA(t.Result, 120)))
+					}
+				}
+				_ = a.SendMessage(chatID, sb.String())
+			}()
+			return
+		case "/taskstop":
+			id := strings.TrimSpace(strings.TrimPrefix(cleanText, fields[0]))
+			if id == "" {
+				go func() { _ = a.SendMessage(chatID, "📌 Cara pakai: /taskstop <task-id>") }()
+				return
+			}
+			go func() {
+				if err := runner.CancelTask(a.channelID, chatID, id); err != nil {
+					_ = a.SendMessage(chatID, fmt.Sprintf("❌ %v", err))
+					return
+				}
+				_ = a.SendMessage(chatID, fmt.Sprintf("🛑 Tugas %s dibatalkan.", id))
+			}()
+			return
+		}
+	}
+
 	if lowerText == "/retry" || lowerText == "!retry" || lowerText == "retry" || lowerText == "coba lagi" {
 		lastPrompt := a.orchestrator.GetLastPrompt(a.channelID, chatID, senderID)
 		if strings.TrimSpace(lastPrompt) == "" {
@@ -596,6 +673,9 @@ func (a *NativeAdapter) handleMessage(msg *events.Message) {
 				"• */retry* - Coba lagi permintaan atau pesan terakhir\n" +
 				"• */new* / */reset* - Reset sesi percakapan topik aktif\n" +
 				"• */stop* - Batalkan/hentikan proses respon AI\n" +
+				"• */task [tujuan]* - Jalankan tugas otonom di latar belakang\n" +
+				"• */tasks* - Lihat daftar tugas otonom\n" +
+				"• */taskstop [id]* - Hentikan tugas otonom\n" +
 				"• */status* - Cek status sesi & kebijakan limit\n" +
 				"• */help* - Buka panduan ini"
 			_ = a.SendMessage(chatID, helpText)
@@ -1319,4 +1399,3 @@ func (a *NativeAdapter) handleTopicCommand(chatID, senderID, cleanText, lowerTex
 
 	return false
 }
-

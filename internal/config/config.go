@@ -56,6 +56,15 @@ type AppConfig struct {
 		KeepRecentResults int    `yaml:"keep_recent_results"` // recent tool outputs kept full in history
 	} `yaml:"tool_output"`
 
+	Autonomous struct {
+		Enabled         bool `yaml:"enabled"`
+		MaxRounds       int  `yaml:"max_rounds"`       // default max autonomous rounds per task
+		MaxTokens       int  `yaml:"max_tokens"`       // default token budget per task
+		TimeoutSeconds  int  `yaml:"timeout_seconds"`  // per-task timeout
+		MaxConcurrent   int  `yaml:"max_concurrent"`   // concurrent autonomous tasks
+		ProgressUpdates bool `yaml:"progress_updates"` // send per-round progress to chat
+	} `yaml:"autonomous"`
+
 	Streaming struct {
 		Enabled         bool   `yaml:"enabled"`          // Enable/disable streaming globally
 		ThinkingEnabled bool   `yaml:"thinking_enabled"` // Show thinking/reasoning process
@@ -302,6 +311,12 @@ func Load(configPath string) (*AppConfig, error) {
 		cfg.ToolOutput.SpillDir = "/tmp/aclaw"
 		cfg.ToolOutput.SpillTTLHours = 24
 		cfg.ToolOutput.KeepRecentResults = 2
+		cfg.Autonomous.Enabled = true
+		cfg.Autonomous.MaxRounds = 5
+		cfg.Autonomous.MaxTokens = 30000
+		cfg.Autonomous.TimeoutSeconds = 600
+		cfg.Autonomous.MaxConcurrent = 2
+		cfg.Autonomous.ProgressUpdates = true
 		cfg.Streaming.Enabled = true
 		cfg.Streaming.ThinkingEnabled = true
 		cfg.Streaming.ThinkingDisplay = "full"

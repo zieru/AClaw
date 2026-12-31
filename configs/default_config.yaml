@@ -37,6 +37,15 @@ tool_output:
   disable_elide_old: false  # true = jangan sembunyikan hasil tool lama di riwayat
   keep_recent_results: 2    # jumlah hasil tool terbaru yang tetap utuh di riwayat
 
+# Autonomous TaskRunner (agentic loop latar belakang)
+autonomous:
+  enabled: true
+  max_rounds: 5              # default batas ronde otonom per tugas
+  max_tokens: 30000          # default budget token per tugas
+  timeout_seconds: 600       # batas waktu total per tugas
+  max_concurrent: 2          # jumlah tugas otonom paralel
+  progress_updates: true     # kirim update progres tiap ronde ke chat
+
 # Streaming & Thinking Configuration
 streaming:
   enabled: true              # Enable/disable streaming response secara global
