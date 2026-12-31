@@ -27,6 +27,7 @@ type Orchestrator struct {
 	toolRegistry    *tools.Registry
 	providerManager *provider.Manager
 	commandRouter   *CommandRouter
+	toolExposure    *ToolExposure
 }
 
 func NewOrchestrator(
@@ -45,6 +46,7 @@ func NewOrchestrator(
 		toolRegistry:    tr,
 		providerManager: pm,
 		commandRouter:   NewCommandRouter(),
+		toolExposure:    NewToolExposure(),
 	}
 }
 
@@ -606,6 +608,26 @@ func (o *Orchestrator) ProcessMessage(ctx context.Context, req UserRequest) (res
 		allowedTools = grapariTools
 	}
 
+	// 6b. Tool exposure layer (on top of the permission matrix; permissions untouched).
+	// Only core + previously activated categories + discover_tools are exposed.
+	var discoverTool *tools.DiscoverTool
+	var permittedTools []tools.Tool
+	var activeGroups map[string]bool
+	permittedSet := make(map[string]bool)
+	if !isGrapariOnly {
+		permittedTools = allowedTools
+		for _, t := range permittedTools {
+			permittedSet[t.Name()] = true
+		}
+		if msgCount == 0 {
+			// New or reset session: drop previously activated categories.
+			o.toolExposure.Reset(session.ID)
+		}
+		activeGroups = o.toolExposure.Groups(session.ID)
+		discoverTool = tools.NewDiscoverTool(permittedTools, o.promptBuilder.ToolsGuidelines(req.ChannelID))
+		allowedTools = buildExposedTools(permittedTools, activeGroups, discoverTool)
+	}
+
 	// 7. Build Memory & System Prompt
 	memContext, _ := o.memoryManager.GetContextMemory(req.ChannelID, req.UserID, req.UserPrompt, isGrapariOnly)
 
@@ -1048,6 +1070,22 @@ func (o *Orchestrator) ProcessMessage(ctx context.Context, req UserRequest) (res
 			if isGrapariOnly && tc.Name != "g3a_search_grapari_knowledge" && tc.Name != "search_telkomsel_web" {
 				toolOut = fmt.Sprintf("Error: Akses tool '%s' ditolak. Channel ini dalam mode khusus GraPARI dan hanya diizinkan memanggil 'g3a_search_grapari_knowledge' dan 'search_telkomsel_web'.", tc.Name)
 				toolErr = fmt.Errorf("tool '%s' diblokir pada channel khusus GraPARI", tc.Name)
+			} else if discoverTool != nil && tc.Name == "discover_tools" {
+				toolOut, toolErr = discoverTool.Execute(toolCtx, tc.Arguments)
+				cat := tools.NormalizeCategory(tc.Arguments["category"])
+				if cat != "" && discoverTool.HasCategory(cat) {
+					o.toolExposure.Activate(session.ID, cat)
+					if activeGroups == nil {
+						activeGroups = make(map[string]bool)
+					}
+					activeGroups[cat] = true
+					allowedTools = buildExposedTools(permittedTools, activeGroups, discoverTool)
+				}
+			} else if discoverTool != nil && !permittedSet[tc.Name] {
+				toolOut = fmt.Sprintf("Tool '%s' tidak tersedia atau tidak diizinkan pada channel ini. Jangan mengulang panggilan tool ini.", tc.Name)
+			} else if discoverTool != nil && !hasToolNamed(allowedTools, tc.Name) {
+				cat := tools.CategoryOfTool(tc.Name)
+				toolOut = fmt.Sprintf("Tool '%s' belum aktif di konteks. Panggil discover_tools(category=\"%s\") terlebih dahulu untuk mengaktifkan kategorinya, lalu ulangi panggilan tool '%s' pada giliran berikutnya.", tc.Name, cat, tc.Name)
 			} else {
 				toolOut, toolErr = o.toolRegistry.Execute(toolCtx, tc.Name, tc.Arguments)
 				if toolErr != nil {

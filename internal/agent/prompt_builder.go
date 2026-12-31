@@ -106,6 +106,20 @@ func filterToolsGuidelines(toolsMD string, allowedTools []tools.Tool) string {
 }
 
 // BuildSystemPrompt builds the complete system prompt from Markdown files and context
+// ToolsGuidelines returns the raw TOOLS.md content for a channel, used to hand
+// per-tool guidelines to discover_tools on demand instead of embedding all of
+// them in the system prompt.
+func (pb *PromptBuilder) ToolsGuidelines(channelID string) string {
+	if pb == nil || pb.mdLoader == nil {
+		return ""
+	}
+	md, err := pb.mdLoader.GetFileForChannel(channelID, "TOOLS.md")
+	if err != nil {
+		return ""
+	}
+	return md
+}
+
 func (pb *PromptBuilder) BuildSystemPrompt(ctx PromptContext) (string, error) {
 	var sb strings.Builder
 
@@ -160,6 +174,14 @@ func (pb *PromptBuilder) BuildSystemPrompt(ctx PromptContext) (string, error) {
 				sb.WriteString(toolsMD)
 				sb.WriteString("\n\n")
 			}
+		}
+		// Tool discovery instructions: only active tools are exposed to save context.
+		// Other permitted tools stay available via discover_tools.
+		if hasToolNamed(ctx.AllowedTools, "discover_tools") {
+			sb.WriteString("## Tool Discovery\n")
+			sb.WriteString("Tidak semua tool yang diizinkan dikirim sekaligus agar konteks hemat. Tool di luar daftar aktif tersedia lewat `discover_tools`. ")
+			sb.WriteString("Sebelum menyatakan sebuah kemampuan atau tool tidak tersedia, panggil `discover_tools(category=\"...\")` untuk mengaktifkan kategorinya, lalu panggil tool tersebut pada giliran berikutnya. ")
+			sb.WriteString("Jika memanggil tool yang belum aktif, sistem akan memberi petunjuk kategori yang perlu diaktifkan.\n\n")
 		}
 	}
 
@@ -310,4 +332,3 @@ func (pb *PromptBuilder) BuildSubagentPrompt(role string, optTools ...[]tools.To
 
 	return sb.String(), nil
 }
-
