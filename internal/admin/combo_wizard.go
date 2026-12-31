@@ -549,6 +549,11 @@ func (w *ComboWizard) promptPickModel(c tele.Context, sess *ComboWizardSession, 
 		return c.EditOrSend(fmt.Sprintf("🧠 <b>PILIH MODEL DARI: %s</b>\n\n<i>(Tidak ada model tersedia)</i>", html.EscapeString(strings.ToUpper(p.Name))), menu, tele.ModeHTML)
 	}
 
+	groups, hasSub := GroupModelsBySubprovider(models)
+	if NeedsSubproviderStep(groups, hasSub) {
+		return w.promptPickModelGroups(c, sess, models, groups, page)
+	}
+
 	menu := &tele.ReplyMarkup{}
 	res := BuildModelPickerRows(menu, models, ModelPickerOptions{
 		Page:          page,
@@ -589,6 +594,119 @@ func (w *ComboWizard) promptPickModel(c tele.Context, sess *ComboWizardSession, 
 
 	menu.Inline(rows...)
 	return c.EditOrSend(sb.String(), menu, tele.ModeHTML)
+}
+
+// promptPickModelGroups renders the subprovider chooser for combo creation.
+func (w *ComboWizard) promptPickModelGroups(c tele.Context, sess *ComboWizardSession, models []string, groups []ModelSubproviderGroup, page int) error {
+	p := sess.SelectedProvider
+	menu := &tele.ReplyMarkup{}
+	res := BuildSubproviderGroupRows(menu, groups, StringPickerOptions{
+		Page:       page,
+		PerPage:    comboModelsPerPage,
+		Columns:    2,
+		PagePrefix: "cwiz_mod",
+		NoopData:   "cwiz_noop",
+		PageData:   func(pg int) string { return fmt.Sprintf("cwiz_mod_p_%d", pg) },
+		Data:       func(idx int, _ string) string { return fmt.Sprintf("cwiz_mod_g_%d", idx) },
+	})
+	sess.ModelPage = res.Page.Page
+
+	var sb strings.Builder
+	sb.WriteString(fmt.Sprintf("🧠 <b>PILIH MODEL DARI: %s</b>\n", html.EscapeString(strings.ToUpper(p.Name))))
+	sb.WriteString(fmt.Sprintf("Target #%d untuk combo '%s' | Hal <code>%d/%d</code> (Total: <code>%d model</code> dalam <code>%d subprovider</code>)\n\n",
+		len(sess.Targets)+1, html.EscapeString(sess.Name), res.Page.Page+1, res.Page.TotalPages, len(models), len(groups)))
+	sb.WriteString("Pilih <b>subprovider</b> terlebih dahulu:\n")
+
+	rows := res.Rows
+	btnBack := menu.Data("⬅️ Ganti Provider", "cwiz_back_prov")
+	btnCancel := menu.Data("❌ Batal", "cwiz_cancel")
+	rows = append(rows, menu.Row(btnBack, btnCancel))
+	menu.Inline(rows...)
+	return c.EditOrSend(sb.String(), menu, tele.ModeHTML)
+}
+
+// promptPickModelGroup renders paginated models inside one subprovider group
+// during combo creation.
+func (w *ComboWizard) promptPickModelGroup(c tele.Context, sess *ComboWizardSession, groupIdx, page int) error {
+	p := sess.SelectedProvider
+	models := w.getModelsForProvider(p)
+	groups, hasSub := GroupModelsBySubprovider(models)
+	if !hasSub || groupIdx < 0 || groupIdx >= len(groups) {
+		return w.promptPickModel(c, sess, 0)
+	}
+	group := groups[groupIdx]
+	idxMap := ModelIndexByName(models)
+
+	menu := &tele.ReplyMarkup{}
+	res := BuildModelPickerRows(menu, group.Models, ModelPickerOptions{
+		Page:          page,
+		PerPage:       comboModelsPerPage,
+		Columns:       1,
+		LabelMaxRunes: 26,
+		PagePrefix:    "cwiz_mod_mg",
+		NoopData:      "cwiz_noop",
+		PageData:      func(pg int) string { return fmt.Sprintf("cwiz_mod_mg_%d_%d", groupIdx, pg) },
+		Label: func(_ int, m string) string {
+			return SubproviderModelLabel(m, p.DefaultModel, true, "", 26)
+		},
+		Data: func(_ int, m string) string {
+			return fmt.Sprintf("cwiz_mod_%d", idxMap[m])
+		},
+	})
+	page = res.Page.Page
+	sess.ModelPage = page
+
+	var sb strings.Builder
+	sb.WriteString(fmt.Sprintf("🧠 <b>PILIH MODEL DARI: %s</b>\n", html.EscapeString(strings.ToUpper(p.Name))))
+	sb.WriteString(fmt.Sprintf("Subprovider: 📁 <b>%s</b> (%d model)\n", html.EscapeString(group.DisplayName()), len(group.Models)))
+	sb.WriteString(fmt.Sprintf("Target #%d untuk combo '%s' | Hal <code>%d/%d</code>\n\n",
+		len(sess.Targets)+1, html.EscapeString(sess.Name), page+1, res.Page.TotalPages))
+	sb.WriteString("Daftar model tersedia:\n")
+
+	for i, m := range res.Page.Items {
+		globalIdx := res.Page.Start + i + 1
+		defTag := ""
+		if strings.EqualFold(m, p.DefaultModel) {
+			defTag = " ⭐ (Default)"
+		}
+		sb.WriteString(fmt.Sprintf("%d. <code>%s</code>%s\n", globalIdx, html.EscapeString(m), defTag))
+	}
+	sb.WriteString("\n💡 <i>Klik tombol di bawah, atau balas chat dengan <b>nomor</b> atau <b>nama model</b>:</i>\n")
+
+	rows := res.Rows
+	btnGroups := menu.Data("⬅️ Pilih Subprovider", "cwiz_mod_p_0")
+	btnCancel := menu.Data("❌ Batal", "cwiz_cancel")
+	rows = append(rows, menu.Row(btnGroups), menu.Row(btnCancel))
+	menu.Inline(rows...)
+	return c.EditOrSend(sb.String(), menu, tele.ModeHTML)
+}
+
+// HandleModelGroup selects a subprovider during combo creation.
+func (w *ComboWizard) HandleModelGroup(c tele.Context, groupIdx int) error {
+	if c.Sender() == nil {
+		return nil
+	}
+	w.mu.RLock()
+	sess, exists := w.sessions[c.Sender().ID]
+	w.mu.RUnlock()
+	if !exists || sess.SelectedProvider == nil {
+		return c.Reply("⚠️ Sesi wizard telah berakhir. Ketik <code>/combowizard</code>.", tele.ModeHTML)
+	}
+	return w.promptPickModelGroup(c, sess, groupIdx, 0)
+}
+
+// HandleModelGroupModelsPage paginates models inside a subprovider during combo creation.
+func (w *ComboWizard) HandleModelGroupModelsPage(c tele.Context, groupIdx, page int) error {
+	if c.Sender() == nil {
+		return nil
+	}
+	w.mu.RLock()
+	sess, exists := w.sessions[c.Sender().ID]
+	w.mu.RUnlock()
+	if !exists || sess.SelectedProvider == nil {
+		return c.Reply("⚠️ Sesi wizard telah berakhir. Ketik <code>/combowizard</code>.", tele.ModeHTML)
+	}
+	return w.promptPickModelGroup(c, sess, groupIdx, page)
 }
 
 // HandleModelPage handles pagination for model selection in combo creation
@@ -1023,6 +1141,11 @@ func (w *ComboWizard) promptEditAddTargetPickMod(c tele.Context, sess *ComboWiza
 		return c.EditOrSend(fmt.Sprintf("🧠 <b>PILIH MODEL DARI: %s</b>\n\n<i>(Tidak ada model tersedia)</i>", html.EscapeString(strings.ToUpper(p.Name))), menu, tele.ModeHTML)
 	}
 
+	groups, hasSub := GroupModelsBySubprovider(models)
+	if NeedsSubproviderStep(groups, hasSub) {
+		return w.promptEditAddTargetPickModGroups(c, sess, models, groups, page)
+	}
+
 	menu := &tele.ReplyMarkup{}
 	res := BuildModelPickerRows(menu, models, ModelPickerOptions{
 		Page:          page,
@@ -1063,6 +1186,121 @@ func (w *ComboWizard) promptEditAddTargetPickMod(c tele.Context, sess *ComboWiza
 
 	menu.Inline(rows...)
 	return c.EditOrSend(sb.String(), menu, tele.ModeHTML)
+}
+
+// promptEditAddTargetPickModGroups renders the subprovider chooser for adding
+// a target during combo edit.
+func (w *ComboWizard) promptEditAddTargetPickModGroups(c tele.Context, sess *ComboWizardSession, models []string, groups []ModelSubproviderGroup, page int) error {
+	p := sess.SelectedProvider
+	menu := &tele.ReplyMarkup{}
+	res := BuildSubproviderGroupRows(menu, groups, StringPickerOptions{
+		Page:       page,
+		PerPage:    comboModelsPerPage,
+		Columns:    2,
+		PagePrefix: "cwiz_ed_mod",
+		NoopData:   "cwiz_noop",
+		PageData:   func(pg int) string { return fmt.Sprintf("cwiz_ed_mod_p_%d", pg) },
+		Data:       func(idx int, _ string) string { return fmt.Sprintf("cwiz_ed_mod_g_%d", idx) },
+	})
+	sess.ModelPage = res.Page.Page
+
+	var sb strings.Builder
+	sb.WriteString(fmt.Sprintf("🧠 <b>PILIH MODEL DARI: %s</b>\n", html.EscapeString(strings.ToUpper(p.Name))))
+	sb.WriteString(fmt.Sprintf("Target baru combo '%s' | Hal <code>%d/%d</code> (Total: <code>%d model</code> dalam <code>%d subprovider</code>)\n\n",
+		html.EscapeString(sess.EditingComboName), res.Page.Page+1, res.Page.TotalPages, len(models), len(groups)))
+	sb.WriteString("Pilih <b>subprovider</b> terlebih dahulu:\n")
+
+	rows := res.Rows
+	btnBack := menu.Data("⬅️ Ganti Provider", "cwiz_ed_add_target")
+	btnCancel := menu.Data("❌ Batal", "cwiz_cancel")
+	rows = append(rows, menu.Row(btnBack, btnCancel))
+	menu.Inline(rows...)
+	return c.EditOrSend(sb.String(), menu, tele.ModeHTML)
+}
+
+// promptEditAddTargetPickModGroup renders models inside one subprovider group
+// while adding a target during combo edit.
+func (w *ComboWizard) promptEditAddTargetPickModGroup(c tele.Context, sess *ComboWizardSession, groupIdx, page int) error {
+	p := sess.SelectedProvider
+	models := w.getModelsForProvider(p)
+	groups, hasSub := GroupModelsBySubprovider(models)
+	if !hasSub || groupIdx < 0 || groupIdx >= len(groups) {
+		return w.promptEditAddTargetPickMod(c, sess, 0)
+	}
+	group := groups[groupIdx]
+	idxMap := ModelIndexByName(models)
+
+	menu := &tele.ReplyMarkup{}
+	res := BuildModelPickerRows(menu, group.Models, ModelPickerOptions{
+		Page:          page,
+		PerPage:       comboModelsPerPage,
+		Columns:       1,
+		LabelMaxRunes: 26,
+		PagePrefix:    "cwiz_ed_mod_mg",
+		NoopData:      "cwiz_noop",
+		PageData:      func(pg int) string { return fmt.Sprintf("cwiz_ed_mod_mg_%d_%d", groupIdx, pg) },
+		Label: func(_ int, m string) string {
+			return SubproviderModelLabel(m, p.DefaultModel, true, "", 26)
+		},
+		Data: func(_ int, m string) string {
+			return fmt.Sprintf("cwiz_ed_mod_%d", idxMap[m])
+		},
+	})
+	page = res.Page.Page
+	sess.ModelPage = page
+
+	var sb strings.Builder
+	sb.WriteString(fmt.Sprintf("🧠 <b>PILIH MODEL DARI: %s</b>\n", html.EscapeString(strings.ToUpper(p.Name))))
+	sb.WriteString(fmt.Sprintf("Subprovider: 📁 <b>%s</b> (%d model)\n", html.EscapeString(group.DisplayName()), len(group.Models)))
+	sb.WriteString(fmt.Sprintf("Target baru combo '%s' | Hal <code>%d/%d</code>\n\n",
+		html.EscapeString(sess.EditingComboName), page+1, res.Page.TotalPages))
+	sb.WriteString("Daftar model tersedia:\n")
+
+	for i, m := range res.Page.Items {
+		globalIdx := res.Page.Start + i + 1
+		defTag := ""
+		if strings.EqualFold(m, p.DefaultModel) {
+			defTag = " ⭐ (Default)"
+		}
+		sb.WriteString(fmt.Sprintf("%d. <code>%s</code>%s\n", globalIdx, html.EscapeString(m), defTag))
+	}
+	sb.WriteString("\n💡 <i>Klik tombol di bawah, atau balas chat dengan <b>nomor</b> atau <b>nama model</b>:</i>\n")
+
+	rows := res.Rows
+	btnGroups := menu.Data("⬅️ Pilih Subprovider", "cwiz_ed_mod_p_0")
+	btnCancel := menu.Data("❌ Batal", "cwiz_cancel")
+	rows = append(rows, menu.Row(btnGroups), menu.Row(btnCancel))
+	menu.Inline(rows...)
+	return c.EditOrSend(sb.String(), menu, tele.ModeHTML)
+}
+
+// HandleEditAddTargetModGroup selects a subprovider while adding a target.
+func (w *ComboWizard) HandleEditAddTargetModGroup(c tele.Context, groupIdx int) error {
+	if c.Sender() == nil {
+		return nil
+	}
+	w.mu.RLock()
+	sess, exists := w.sessions[c.Sender().ID]
+	w.mu.RUnlock()
+	if !exists || sess.SelectedProvider == nil {
+		return c.Reply("⚠️ Sesi edit telah berakhir. Gunakan <code>/editcombo</code>.", tele.ModeHTML)
+	}
+	return w.promptEditAddTargetPickModGroup(c, sess, groupIdx, 0)
+}
+
+// HandleEditAddTargetModGroupPage paginates models inside a subprovider while
+// adding a target.
+func (w *ComboWizard) HandleEditAddTargetModGroupPage(c tele.Context, groupIdx, page int) error {
+	if c.Sender() == nil {
+		return nil
+	}
+	w.mu.RLock()
+	sess, exists := w.sessions[c.Sender().ID]
+	w.mu.RUnlock()
+	if !exists || sess.SelectedProvider == nil {
+		return c.Reply("⚠️ Sesi edit telah berakhir. Gunakan <code>/editcombo</code>.", tele.ModeHTML)
+	}
+	return w.promptEditAddTargetPickModGroup(c, sess, groupIdx, page)
 }
 
 // HandleEditAddTargetModPage handles pagination for model selection in edit mode

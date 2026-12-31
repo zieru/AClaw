@@ -435,6 +435,126 @@ func (ui *ModelUI) RenderProvidersList(c tele.Context) (string, *tele.ReplyMarku
 	return sb.String(), menu
 }
 
+// RenderProviderModelsEntry opens a provider's model browser. If the provider's
+// models use subprovider prefixes (e.g. "ckey/", "ga/"), a subprovider chooser
+// is shown first; otherwise the flat paginated model list is shown directly.
+func (ui *ModelUI) RenderProviderModelsEntry(c tele.Context, provName string) (string, *tele.ReplyMarkup) {
+	p, ok := ui.providerManager.Get(provName)
+	if !ok || p == nil {
+		return ui.RenderProviderModels(c, provName, 0)
+	}
+	allModels := ui.getAllModelsForProvider(p)
+	groups, hasSub := GroupModelsBySubprovider(allModels)
+	if NeedsSubproviderStep(groups, hasSub) {
+		return ui.RenderProviderModelGroups(c, provName, 0)
+	}
+	return ui.RenderProviderModels(c, provName, 0)
+}
+
+// RenderProviderModelGroups renders the subprovider chooser for a provider.
+func (ui *ModelUI) RenderProviderModelGroups(c tele.Context, provName string, page int) (string, *tele.ReplyMarkup) {
+	menu := &tele.ReplyMarkup{}
+	p, ok := ui.providerManager.Get(provName)
+	if !ok || p == nil {
+		return "❌ Provider tidak ditemukan atau sedang nonaktif.", menu
+	}
+	allModels := ui.getAllModelsForProvider(p)
+	groups, _ := GroupModelsBySubprovider(allModels)
+	if c.Sender() != nil {
+		ui.setSession(c.Sender().ID, ModelUIStepPickModel, provName, 0)
+	}
+
+	res := BuildSubproviderGroupRows(menu, groups, StringPickerOptions{
+		Page:       page,
+		PerPage:    DefaultPickerPerPage,
+		Columns:    2,
+		PagePrefix: "mod_pg",
+		NoopData:   "mod_noop",
+		PageData:   func(pg int) string { return fmt.Sprintf("mod_pg_%s_%d", provName, pg) },
+		Data:       func(idx int, _ string) string { return fmt.Sprintf("mod_pgs_%s_%d", provName, idx) },
+	})
+
+	var sb strings.Builder
+	sb.WriteString(fmt.Sprintf("🤖 <b>PROVIDER: %s</b>\n\n", html.EscapeString(strings.ToUpper(provName))))
+	sb.WriteString(fmt.Sprintf("Total: <code>%d model</code> dalam <code>%d subprovider</code>\n", len(allModels), len(groups)))
+	if res.Page.TotalPages > 1 {
+		sb.WriteString(fmt.Sprintf("Halaman <code>%d/%d</code>\n", res.Page.Page+1, res.Page.TotalPages))
+	}
+	sb.WriteString("\nPilih <b>subprovider</b> terlebih dahulu untuk melihat daftar modelnya:")
+
+	rows := res.Rows
+	btnBackProv := menu.Data("⬅️ Daftar Provider", "mod_menu_providers")
+	btnBackMain := menu.Data("🏠 Menu Model", "mod_main")
+	rows = append(rows, menu.Row(btnBackProv, btnBackMain))
+	menu.Inline(rows...)
+
+	return sb.String(), menu
+}
+
+// RenderProviderGroupModels renders paginated models inside one subprovider
+// group for the /model provider browser.
+func (ui *ModelUI) RenderProviderGroupModels(c tele.Context, provName string, groupIdx, page int) (string, *tele.ReplyMarkup) {
+	menu := &tele.ReplyMarkup{}
+	p, ok := ui.providerManager.Get(provName)
+	if !ok || p == nil {
+		return "❌ Provider tidak ditemukan atau sedang nonaktif.", menu
+	}
+	allModels := ui.getAllModelsForProvider(p)
+	groups, hasSub := GroupModelsBySubprovider(allModels)
+	if !hasSub || groupIdx < 0 || groupIdx >= len(groups) {
+		return ui.RenderProviderModelsEntry(c, provName)
+	}
+	group := groups[groupIdx]
+	idxMap := ModelIndexByName(allModels)
+
+	res := BuildModelPickerRows(menu, group.Models, ModelPickerOptions{
+		Page:          page,
+		PerPage:       DefaultPickerPerPage,
+		Columns:       1,
+		LabelMaxRunes: 28,
+		PagePrefix:    "mod_pgm",
+		NoopData:      "mod_noop",
+		PageData:      func(pg int) string { return fmt.Sprintf("mod_pgm_%s_%d_%d", provName, groupIdx, pg) },
+		Label: func(_ int, m string) string {
+			return SubproviderModelLabel(m, p.DefaultModel(), true, "", 28)
+		},
+		Data: func(_ int, m string) string {
+			return fmt.Sprintf("mod_set_m_%s__%d", provName, idxMap[m])
+		},
+	})
+	if c.Sender() != nil {
+		ui.setSession(c.Sender().ID, ModelUIStepPickModel, provName, res.Page.Page)
+	}
+
+	var sb strings.Builder
+	sb.WriteString(fmt.Sprintf("🤖 <b>DAFTAR MODEL TERSEDIA: %s</b>\n", html.EscapeString(strings.ToUpper(provName))))
+	sb.WriteString(fmt.Sprintf("Subprovider: 📁 <b>%s</b> (%d model)\n", html.EscapeString(group.DisplayName()), len(group.Models)))
+	sb.WriteString(fmt.Sprintf("Halaman <code>%d/%d</code>\n\n", res.Page.Page+1, res.Page.TotalPages))
+	sb.WriteString("🛡️ <i>Pilih salah satu model spesifik di bawah, atau ketik nama model lengkap di chat:</i>\n\n")
+
+	for i, m := range res.Page.Items {
+		globalIdx := res.Page.Start + i + 1
+		defTag := ""
+		if strings.EqualFold(m, p.DefaultModel()) {
+			defTag = " ⭐ (Default)"
+		}
+		_, rest, ok := SplitModelSubprovider(m)
+		display := m
+		if ok {
+			display = rest
+		}
+		sb.WriteString(fmt.Sprintf("%d. <code>%s</code>%s\n", globalIdx, html.EscapeString(display), defTag))
+	}
+
+	rows := res.Rows
+	btnGroups := menu.Data("⬅️ Pilih Subprovider", fmt.Sprintf("mod_pg_%s_0", provName))
+	btnBackMain := menu.Data("🏠 Menu Model", "mod_main")
+	rows = append(rows, menu.Row(btnGroups, btnBackMain))
+	menu.Inline(rows...)
+
+	return sb.String(), menu
+}
+
 // RenderProviderModels renders full models available for a specific provider with pagination
 func (ui *ModelUI) RenderProviderModels(c tele.Context, provName string, page int) (string, *tele.ReplyMarkup) {
 	p, ok := ui.providerManager.Get(provName)
@@ -632,7 +752,7 @@ func (ui *ModelUI) HandleTextMessage(c tele.Context) (bool, error) {
 		}
 
 		if selectedProv != nil {
-			txt, kb := ui.RenderProviderModels(c, selectedProv.Name(), 0)
+			txt, kb := ui.RenderProviderModelsEntry(c, selectedProv.Name())
 			return true, c.Send(txt, kb, tele.ModeHTML)
 		}
 
@@ -1057,6 +1177,141 @@ func (ui *ModelUI) RenderFallbackProvidersList(c tele.Context, mode string) (str
 
 	btnBack := menu.Data("⬅️ Kembali ke Menu Failback", "mod_menu_fallback")
 	rows = append(rows, menu.Row(btnBack))
+	menu.Inline(rows...)
+
+	return sb.String(), menu
+}
+
+func fallbackModeMeta(mode string) (title, icon string) {
+	if mode == "tts" {
+		return "TTS (SUARA/AUDIO)", "🎙️"
+	}
+	return "VISION (GAMBAR)", "👁️"
+}
+
+// fallbackFilteredModels returns models for the provider that support the
+// requested fallback mode (vision or TTS).
+func (ui *ModelUI) fallbackFilteredModels(mode string, allModels []string) []string {
+	cat := provider.GetCatalog()
+	if mode == "vis" {
+		return cat.FilterVisionModels(allModels)
+	}
+	return cat.FilterAudioModels(allModels)
+}
+
+// RenderFallbackProviderModelsEntry opens the fallback model picker for a
+// provider. If its compatible models use subprovider prefixes, a subprovider
+// chooser is shown first.
+func (ui *ModelUI) RenderFallbackProviderModelsEntry(c tele.Context, mode, provName string) (string, *tele.ReplyMarkup) {
+	p, ok := ui.providerManager.Get(provName)
+	if !ok || p == nil {
+		return ui.RenderFallbackProviderModels(c, mode, provName, 0)
+	}
+	allModels := ui.getAllModelsForProvider(p)
+	filtered := ui.fallbackFilteredModels(mode, allModels)
+	groups, hasSub := GroupModelsBySubprovider(filtered)
+	if NeedsSubproviderStep(groups, hasSub) {
+		return ui.RenderFallbackModelGroups(c, mode, provName, 0)
+	}
+	return ui.RenderFallbackProviderModels(c, mode, provName, 0)
+}
+
+// RenderFallbackModelGroups renders the subprovider chooser for fallback models.
+func (ui *ModelUI) RenderFallbackModelGroups(c tele.Context, mode, provName string, page int) (string, *tele.ReplyMarkup) {
+	menu := &tele.ReplyMarkup{}
+	p, ok := ui.providerManager.Get(provName)
+	if !ok || p == nil {
+		return "❌ Provider tidak ditemukan atau sedang nonaktif.", menu
+	}
+	modeTitle, modeIcon := fallbackModeMeta(mode)
+	allModels := ui.getAllModelsForProvider(p)
+	filtered := ui.fallbackFilteredModels(mode, allModels)
+	groups, hasSub := GroupModelsBySubprovider(filtered)
+	if !hasSub || len(groups) == 0 {
+		return ui.RenderFallbackProviderModels(c, mode, provName, 0)
+	}
+
+	res := BuildSubproviderGroupRows(menu, groups, StringPickerOptions{
+		Page:       page,
+		PerPage:    DefaultPickerPerPage,
+		Columns:    2,
+		PagePrefix: "mod_fb_gp",
+		NoopData:   "mod_noop",
+		PageData:   func(pg int) string { return fmt.Sprintf("mod_fb_gp_%s_%s_%d", mode, provName, pg) },
+		Data:       func(idx int, _ string) string { return fmt.Sprintf("mod_fb_g_%s_%s_%d", mode, provName, idx) },
+	})
+
+	var sb strings.Builder
+	sb.WriteString(fmt.Sprintf("%s <b>MODEL FAILBACK %s: %s</b>\n", modeIcon, modeTitle, html.EscapeString(strings.ToUpper(provName))))
+	sb.WriteString(fmt.Sprintf("Total: <code>%d model kompatibel</code> dalam <code>%d subprovider</code>\n", len(filtered), len(groups)))
+	if res.Page.TotalPages > 1 {
+		sb.WriteString(fmt.Sprintf("Halaman <code>%d/%d</code>\n", res.Page.Page+1, res.Page.TotalPages))
+	}
+	sb.WriteString("\nPilih <b>subprovider</b> terlebih dahulu untuk melihat model yang kompatibel:\n")
+
+	rows := res.Rows
+	btnBackProv := menu.Data("⬅️ Pilih Provider Lain", fmt.Sprintf("mod_fb_%s_provs", mode))
+	btnBackMain := menu.Data("🏠 Menu Failback", "mod_menu_fallback")
+	rows = append(rows, menu.Row(btnBackProv, btnBackMain))
+	menu.Inline(rows...)
+
+	return sb.String(), menu
+}
+
+// RenderFallbackGroupModels renders paginated fallback-compatible models
+// inside one subprovider group.
+func (ui *ModelUI) RenderFallbackGroupModels(c tele.Context, mode, provName string, groupIdx, page int) (string, *tele.ReplyMarkup) {
+	menu := &tele.ReplyMarkup{}
+	p, ok := ui.providerManager.Get(provName)
+	if !ok || p == nil {
+		return "❌ Provider tidak ditemukan atau sedang nonaktif.", menu
+	}
+	modeTitle, modeIcon := fallbackModeMeta(mode)
+	allModels := ui.getAllModelsForProvider(p)
+	filtered := ui.fallbackFilteredModels(mode, allModels)
+	groups, hasSub := GroupModelsBySubprovider(filtered)
+	if !hasSub || groupIdx < 0 || groupIdx >= len(groups) {
+		return ui.RenderFallbackProviderModelsEntry(c, mode, provName)
+	}
+	group := groups[groupIdx]
+	idxMap := ModelIndexByName(filtered)
+
+	res := BuildModelPickerRows(menu, group.Models, ModelPickerOptions{
+		Page:          page,
+		PerPage:       DefaultPickerPerPage,
+		Columns:       1,
+		LabelMaxRunes: 26,
+		PagePrefix:    "mod_fb_gm",
+		NoopData:      "mod_noop",
+		PageData:      func(pg int) string { return fmt.Sprintf("mod_fb_gm_%s_%s_%d_%d", mode, provName, groupIdx, pg) },
+		Label: func(_ int, m string) string {
+			return SubproviderModelLabel(m, p.DefaultModel(), false, modeIcon+" ", 26)
+		},
+		Data: func(_ int, m string) string {
+			return fmt.Sprintf("mod_fb_set_%s_%s__%d", mode, provName, idxMap[m])
+		},
+	})
+
+	var sb strings.Builder
+	sb.WriteString(fmt.Sprintf("%s <b>MODEL FAILBACK %s: %s</b>\n", modeIcon, modeTitle, html.EscapeString(strings.ToUpper(provName))))
+	sb.WriteString(fmt.Sprintf("Subprovider: 📁 <b>%s</b> (%d model kompatibel)\n", html.EscapeString(group.DisplayName()), len(group.Models)))
+	sb.WriteString(fmt.Sprintf("Halaman <code>%d/%d</code>\n\n", res.Page.Page+1, res.Page.TotalPages))
+	sb.WriteString("✅ <i>Daftar di bawah telah disaring otomatis hanya menampilkan model yang mendukung fitur ini:</i>\n\n")
+
+	for i, m := range res.Page.Items {
+		globalIdx := res.Page.Start + i + 1
+		_, rest, hasPrefix := SplitModelSubprovider(m)
+		display := m
+		if hasPrefix {
+			display = rest
+		}
+		sb.WriteString(fmt.Sprintf("%d. <code>%s</code>\n", globalIdx, html.EscapeString(display)))
+	}
+
+	rows := res.Rows
+	btnGroups := menu.Data("⬅️ Pilih Subprovider", fmt.Sprintf("mod_fb_gp_%s_%s_0", mode, provName))
+	btnBackMain := menu.Data("🏠 Menu Failback", "mod_menu_fallback")
+	rows = append(rows, menu.Row(btnGroups, btnBackMain))
 	menu.Inline(rows...)
 
 	return sb.String(), menu

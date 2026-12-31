@@ -590,12 +590,25 @@ func (w *ProviderWizard) autoDiscoverAndPromptModels(c tele.Context, sess *Wizar
 	}
 
 	sess.Step = StepSelectDefaultModel
-	return w.renderDetectedModelPicker(c, sess, 0)
+	return w.renderDetectedModelPicker(c, sess, -1, 0)
 }
 
-// renderDetectedModelPicker renders the paginated default-model picker for a
-// provider being created, using the shared picker layout.
-func (w *ProviderWizard) renderDetectedModelPicker(c tele.Context, sess *WizardSession, page int) error {
+// renderDetectedModelPicker renders the default-model picker for a provider
+// being created. Providers whose models use subprovider prefixes get a
+// subprovider chooser first (groupIdx < 0); flat providers go straight to the
+// paginated model list.
+func (w *ProviderWizard) renderDetectedModelPicker(c tele.Context, sess *WizardSession, groupIdx, page int) error {
+	groups, hasSub := GroupModelsBySubprovider(sess.DetectedModels)
+	if NeedsSubproviderStep(groups, hasSub) {
+		if groupIdx < 0 {
+			return w.renderDetectedModelGroups(c, sess, groups, page)
+		}
+		if groupIdx >= len(groups) {
+			groupIdx = 0
+		}
+		return w.renderDetectedModelGroupModels(c, sess, groups, groupIdx, page)
+	}
+
 	menu := &tele.ReplyMarkup{}
 	res := BuildModelPickerRows(menu, sess.DetectedModels, ModelPickerOptions{
 		Page:          page,
@@ -624,18 +637,124 @@ func (w *ProviderWizard) renderDetectedModelPicker(c tele.Context, sess *WizardS
 	return c.EditOrSend(sb.String(), menu, tele.ModeHTML)
 }
 
-// HandleModelPage navigates the paginated default-model picker during setup.
-func (w *ProviderWizard) HandleModelPage(c tele.Context, page int) error {
+// renderDetectedModelGroups renders the subprovider chooser during setup.
+func (w *ProviderWizard) renderDetectedModelGroups(c tele.Context, sess *WizardSession, groups []ModelSubproviderGroup, page int) error {
+	menu := &tele.ReplyMarkup{}
+	res := BuildSubproviderGroupRows(menu, groups, StringPickerOptions{
+		Page:       page,
+		PerPage:    DefaultPickerPerPage,
+		Columns:    2,
+		PagePrefix: "wiz_sel_gp",
+		NoopData:   "wiz_noop",
+		PageData:   func(p int) string { return fmt.Sprintf("wiz_sel_gp_%d", p) },
+		Data:       func(idx int, _ string) string { return fmt.Sprintf("wiz_sel_g_%d", idx) },
+	})
+
+	var sb strings.Builder
+	sb.WriteString("🎉 <b>DETEKSI MODEL BERHASIL!</b>\n\n")
+	sb.WriteString(fmt.Sprintf("Ditemukan <b>%d model</b> dalam <b>%d subprovider</b> di endpoint <code>%s</code>.\n", len(sess.DetectedModels), len(groups), html.EscapeString(sess.BaseURL)))
+	if res.Page.TotalPages > 1 {
+		sb.WriteString(fmt.Sprintf("Halaman <code>%d/%d</code>\n", res.Page.Page+1, res.Page.TotalPages))
+	}
+	sb.WriteString("\nPilih <b>subprovider</b> terlebih dahulu, lalu pilih model (atau ketik nama model khusus):")
+
+	rows := res.Rows
+	btnCancel := menu.Data("❌ Batal", "wiz_cancel")
+	rows = append(rows, menu.Row(btnCancel))
+	menu.Inline(rows...)
+
+	return c.EditOrSend(sb.String(), menu, tele.ModeHTML)
+}
+
+// renderDetectedModelGroupModels renders models inside one subprovider group.
+func (w *ProviderWizard) renderDetectedModelGroupModels(c tele.Context, sess *WizardSession, groups []ModelSubproviderGroup, groupIdx, page int) error {
+	group := groups[groupIdx]
+	idxMap := ModelIndexByName(sess.DetectedModels)
+
+	menu := &tele.ReplyMarkup{}
+	res := BuildModelPickerRows(menu, group.Models, ModelPickerOptions{
+		Page:          page,
+		PerPage:       DefaultPickerPerPage,
+		Columns:       2,
+		LabelMaxRunes: 32,
+		PagePrefix:    "wiz_sel_mg",
+		NoopData:      "wiz_noop",
+		PageData:      func(p int) string { return fmt.Sprintf("wiz_sel_mg_%d_%d", groupIdx, p) },
+		Label: func(_ int, m string) string {
+			return SubproviderModelLabel(m, "", false, "", 32)
+		},
+		Data: func(_ int, m string) string {
+			return fmt.Sprintf("wiz_sel_%d", idxMap[m])
+		},
+	})
+
+	var sb strings.Builder
+	sb.WriteString("🎉 <b>DETEKSI MODEL BERHASIL!</b>\n\n")
+	sb.WriteString(fmt.Sprintf("Endpoint: <code>%s</code>\n", html.EscapeString(sess.BaseURL)))
+	sb.WriteString(fmt.Sprintf("Subprovider: 📁 <b>%s</b> (%d model)\n", html.EscapeString(group.DisplayName()), len(group.Models)))
+	if res.Page.TotalPages > 1 {
+		sb.WriteString(fmt.Sprintf("Halaman <code>%d/%d</code>\n", res.Page.Page+1, res.Page.TotalPages))
+	}
+	sb.WriteString("\nPilih salah satu model di bawah sebagai <b>Default Model</b> (atau ketik nama model khusus):")
+
+	rows := res.Rows
+	btnGroups := menu.Data("⬅️ Pilih Subprovider", "wiz_sel_gp_0")
+	btnCancel := menu.Data("❌ Batal", "wiz_cancel")
+	rows = append(rows, menu.Row(btnGroups), menu.Row(btnCancel))
+	menu.Inline(rows...)
+
+	return c.EditOrSend(sb.String(), menu, tele.ModeHTML)
+}
+
+// loadSetupModelPickerSession returns the active setup wizard session if it is
+// still waiting for a default model choice.
+func (w *ProviderWizard) loadSetupModelPickerSession(c tele.Context) (*WizardSession, error) {
 	if c.Sender() == nil {
-		return nil
+		return nil, nil
 	}
 	w.mu.RLock()
 	sess, exists := w.sessions[c.Sender().ID]
 	w.mu.RUnlock()
 	if !exists || sess.Step != StepSelectDefaultModel || len(sess.DetectedModels) == 0 {
-		return c.Reply("⚠️ Sesi wizard sudah berakhir. Ketik <code>/wizard</code> untuk mulai kembali.", tele.ModeHTML)
+		return nil, c.Reply("⚠️ Sesi wizard sudah berakhir. Ketik <code>/wizard</code> untuk mulai kembali.", tele.ModeHTML)
 	}
-	return w.renderDetectedModelPicker(c, sess, page)
+	return sess, nil
+}
+
+// HandleModelPage navigates the flat default-model picker during setup.
+func (w *ProviderWizard) HandleModelPage(c tele.Context, page int) error {
+	sess, errReply := w.loadSetupModelPickerSession(c)
+	if errReply != nil || sess == nil {
+		return errReply
+	}
+	return w.renderDetectedModelPicker(c, sess, -1, page)
+}
+
+// HandleModelGroupPage paginates the subprovider chooser during setup.
+func (w *ProviderWizard) HandleModelGroupPage(c tele.Context, page int) error {
+	sess, errReply := w.loadSetupModelPickerSession(c)
+	if errReply != nil || sess == nil {
+		return errReply
+	}
+	return w.renderDetectedModelPicker(c, sess, -1, page)
+}
+
+// HandleModelGroup selects a subprovider during setup and shows its models.
+func (w *ProviderWizard) HandleModelGroup(c tele.Context, groupIdx int) error {
+	sess, errReply := w.loadSetupModelPickerSession(c)
+	if errReply != nil || sess == nil {
+		return errReply
+	}
+	return w.renderDetectedModelPicker(c, sess, groupIdx, 0)
+}
+
+// HandleModelGroupModelsPage paginates models inside a subprovider during setup.
+func (w *ProviderWizard) HandleModelGroupModelsPage(c tele.Context, groupIdx, page int) error {
+	sess, errReply := w.loadSetupModelPickerSession(c)
+	if errReply != nil || sess == nil {
+		return errReply
+	}
+	return w.renderDetectedModelPicker(c, sess, groupIdx, page)
 }
 
 // HandleModelSelect processes model chosen from button during setup wizard
@@ -776,12 +895,26 @@ func (w *ProviderWizard) HandleEditPickDefaultModel(c tele.Context, providerID s
 		w.mu.Unlock()
 	}
 
-	return w.renderEditDefaultModelPicker(c, p, models, 0)
+	return w.renderEditDefaultModelPicker(c, p, models, -1, 0)
 }
 
-// renderEditDefaultModelPicker renders one page of the edit-provider default
-// model picker using the shared picker layout.
-func (w *ProviderWizard) renderEditDefaultModelPicker(c tele.Context, p *storage.ProviderRecord, models []string, page int) error {
+// renderEditDefaultModelPicker renders the edit-provider default model picker.
+// When the provider's models use subprovider prefixes (e.g. "ckey/", "ga/"),
+// it first shows a subprovider chooser (groupIdx < 0) and then paginates the
+// models inside the chosen subprovider. Providers without prefixed models skip
+// the subprovider step entirely.
+func (w *ProviderWizard) renderEditDefaultModelPicker(c tele.Context, p *storage.ProviderRecord, models []string, groupIdx, page int) error {
+	groups, hasSub := GroupModelsBySubprovider(models)
+	if NeedsSubproviderStep(groups, hasSub) {
+		if groupIdx < 0 {
+			return w.renderEditDefaultModelGroups(c, p, models, groups, page)
+		}
+		if groupIdx >= len(groups) {
+			groupIdx = 0
+		}
+		return w.renderEditDefaultModelGroupModels(c, p, models, groups, groupIdx, page)
+	}
+
 	menu := &tele.ReplyMarkup{}
 	res := BuildModelPickerRows(menu, models, ModelPickerOptions{
 		Page:          page,
@@ -812,27 +945,130 @@ func (w *ProviderWizard) renderEditDefaultModelPicker(c tele.Context, p *storage
 	return c.EditOrSend(sb.String(), menu, tele.ModeHTML)
 }
 
-// HandleEditPickDefaultModelPage navigates the paginated edit-provider default
-// model picker.
-func (w *ProviderWizard) HandleEditPickDefaultModelPage(c tele.Context, page int) error {
+// renderEditDefaultModelGroups renders the subprovider chooser for the edit
+// default model dialog.
+func (w *ProviderWizard) renderEditDefaultModelGroups(c tele.Context, p *storage.ProviderRecord, models []string, groups []ModelSubproviderGroup, page int) error {
+	menu := &tele.ReplyMarkup{}
+	res := BuildSubproviderGroupRows(menu, groups, StringPickerOptions{
+		Page:       page,
+		PerPage:    DefaultPickerPerPage,
+		Columns:    2,
+		PagePrefix: "wiz_edm_gp",
+		NoopData:   "wiz_noop",
+		PageData:   func(pg int) string { return fmt.Sprintf("wiz_edm_gp_%d", pg) },
+		Data:       func(idx int, _ string) string { return fmt.Sprintf("wiz_edm_g_%d", idx) },
+	})
+
+	var sb strings.Builder
+	sb.WriteString(fmt.Sprintf("⭐ <b>PILIH DEFAULT MODEL UNTUK %s</b>\n\n", html.EscapeString(p.Name)))
+	sb.WriteString(fmt.Sprintf("Default Model saat ini: <code>%s</code>\n", html.EscapeString(p.DefaultModel)))
+	sb.WriteString(fmt.Sprintf("Total: <code>%d model</code> dalam <code>%d subprovider</code>\n", len(models), len(groups)))
+	if res.Page.TotalPages > 1 {
+		sb.WriteString(fmt.Sprintf("Halaman <code>%d/%d</code>\n", res.Page.Page+1, res.Page.TotalPages))
+	}
+	sb.WriteString("\nPilih <b>subprovider</b> terlebih dahulu, atau ketik nama model lengkap di chat:")
+
+	rows := res.Rows
+	btnBack := menu.Data("⬅️ Batal / Kembali", fmt.Sprintf("wiz_ed_pick_%s", p.ID))
+	rows = append(rows, menu.Row(btnBack))
+	menu.Inline(rows...)
+
+	return c.EditOrSend(sb.String(), menu, tele.ModeHTML)
+}
+
+// renderEditDefaultModelGroupModels renders paginated models inside one
+// subprovider group. Labels strip the subprovider prefix for readability while
+// selection callbacks keep the global index in the full model list.
+func (w *ProviderWizard) renderEditDefaultModelGroupModels(c tele.Context, p *storage.ProviderRecord, models []string, groups []ModelSubproviderGroup, groupIdx, page int) error {
+	group := groups[groupIdx]
+	idxMap := ModelIndexByName(models)
+
+	menu := &tele.ReplyMarkup{}
+	res := BuildModelPickerRows(menu, group.Models, ModelPickerOptions{
+		Page:          page,
+		PerPage:       DefaultPickerPerPage,
+		Columns:       2,
+		LabelMaxRunes: 30,
+		PagePrefix:    "wiz_edm_mg",
+		NoopData:      "wiz_noop",
+		PageData:      func(pg int) string { return fmt.Sprintf("wiz_edm_mg_%d_%d", groupIdx, pg) },
+		PrevData:      func(pg int) string { return fmt.Sprintf("wiz_edm_mg_%d_%d", groupIdx, pg) },
+		NextData:      func(pg int) string { return fmt.Sprintf("wiz_edm_mg_%d_%d", groupIdx, pg) },
+		Label: func(_ int, m string) string {
+			return SubproviderModelLabel(m, p.DefaultModel, true, "", 30)
+		},
+		Data: func(_ int, m string) string {
+			return fmt.Sprintf("wiz_edm_%d", idxMap[m])
+		},
+	})
+
+	var sb strings.Builder
+	sb.WriteString(fmt.Sprintf("⭐ <b>PILIH DEFAULT MODEL UNTUK %s</b>\n\n", html.EscapeString(p.Name)))
+	sb.WriteString(fmt.Sprintf("Default Model saat ini: <code>%s</code>\n", html.EscapeString(p.DefaultModel)))
+	sb.WriteString(fmt.Sprintf("Subprovider: 📁 <b>%s</b> (%d model)\n", html.EscapeString(group.DisplayName()), len(group.Models)))
+	if res.Page.TotalPages > 1 {
+		sb.WriteString(fmt.Sprintf("Halaman <code>%d/%d</code>\n", res.Page.Page+1, res.Page.TotalPages))
+	}
+	sb.WriteString("\nPilih model dari tombol di bawah, atau ketik nama model khusus di chat:")
+
+	rows := res.Rows
+	btnGroups := menu.Data("⬅️ Pilih Subprovider", "wiz_edm_gp_0")
+	btnBack := menu.Data("❌ Batal / Kembali", fmt.Sprintf("wiz_ed_pick_%s", p.ID))
+	rows = append(rows, menu.Row(btnGroups), menu.Row(btnBack))
+	menu.Inline(rows...)
+
+	return c.EditOrSend(sb.String(), menu, tele.ModeHTML)
+}
+
+// loadEditDefaultPickerContext loads the active provider and model list for the
+// edit-provider default model picker.
+func (w *ProviderWizard) loadEditDefaultPickerContext(c tele.Context) (*storage.ProviderRecord, []string, error) {
 	if c.Sender() == nil {
-		return nil
+		return nil, nil, nil
 	}
 	w.mu.RLock()
 	sess, exists := w.sessions[c.Sender().ID]
 	w.mu.RUnlock()
 	if !exists || sess.EditingProviderID == "" {
-		return c.Reply("⚠️ Sesi edit telah berakhir. Gunakan <code>/editprovider</code>.", tele.ModeHTML)
+		return nil, nil, c.Reply("⚠️ Sesi edit telah berakhir. Gunakan <code>/editprovider</code>.", tele.ModeHTML)
 	}
 	p, err := w.db.GetProvider(sess.EditingProviderID)
 	if err != nil || p == nil {
-		return c.Reply("❌ Provider tidak ditemukan.")
+		return nil, nil, c.Reply("❌ Provider tidak ditemukan.")
 	}
 	models := sess.DetectedModels
 	if len(models) == 0 {
 		models = defaultModelsForProvider(p)
 	}
-	return w.renderEditDefaultModelPicker(c, p, models, page)
+	return p, models, nil
+}
+
+// HandleEditPickDefaultModelPage navigates the flat or subprovider-group-list
+// default model picker.
+func (w *ProviderWizard) HandleEditPickDefaultModelPage(c tele.Context, page int) error {
+	p, models, errReply := w.loadEditDefaultPickerContext(c)
+	if errReply != nil || p == nil {
+		return errReply
+	}
+	return w.renderEditDefaultModelPicker(c, p, models, -1, page)
+}
+
+// HandleEditPickDefaultModelGroup selects a subprovider and shows its models.
+func (w *ProviderWizard) HandleEditPickDefaultModelGroup(c tele.Context, groupIdx int) error {
+	p, models, errReply := w.loadEditDefaultPickerContext(c)
+	if errReply != nil || p == nil {
+		return errReply
+	}
+	return w.renderEditDefaultModelPicker(c, p, models, groupIdx, 0)
+}
+
+// HandleEditPickDefaultModelGroupModelsPage paginates models inside a subprovider.
+func (w *ProviderWizard) HandleEditPickDefaultModelGroupModelsPage(c tele.Context, groupIdx, page int) error {
+	p, models, errReply := w.loadEditDefaultPickerContext(c)
+	if errReply != nil || p == nil {
+		return errReply
+	}
+	return w.renderEditDefaultModelPicker(c, p, models, groupIdx, page)
 }
 
 // HandleEditSetDefaultModel updates the default model from button index

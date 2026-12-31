@@ -2,6 +2,7 @@ package admin
 
 import (
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -213,44 +214,50 @@ type ModelPickerResult struct {
 	Rows []tele.Row
 }
 
-// BuildModelPickerRows slices models into the requested page and appends model
-// buttons (Columns per row, default 1) followed by the navigation row to rows.
-func BuildModelPickerRows(menu *tele.ReplyMarkup, models []string, opts ModelPickerOptions) ModelPickerResult {
-	pg := Paginate(models, opts.Page, opts.PerPage)
+// StringPickerOptions configures a paginated picker over arbitrary string items
+// (subprovider names, group labels, etc.).
+type StringPickerOptions struct {
+	Page       int
+	PerPage    int
+	Columns    int
+	PagePrefix string
+	NoopData   string
+	PageData   func(page int) string
+	PrevData   func(page int) string
+	NextData   func(page int) string
+	PrevLabel  string
+	NextLabel  string
+	// Label builds the button label for item at global index. Optional; defaults
+	// to the item string itself.
+	Label func(globalIndex int, item string) string
+	// Data builds the callback payload for item at global index. Required.
+	Data func(globalIndex int, item string) string
+}
+
+// BuildStringPickerRows paginates items and returns model-like rows plus the
+// navigation row, sharing layout rules with BuildModelPickerRows.
+func BuildStringPickerRows(menu *tele.ReplyMarkup, items []string, opts StringPickerOptions) ModelPickerResult {
+	pg := Paginate(items, opts.Page, opts.PerPage)
 
 	columns := opts.Columns
 	if columns <= 0 {
 		columns = 1
 	}
-	maxRunes := opts.LabelMaxRunes
-	if maxRunes <= 0 {
-		maxRunes = 28
-	}
 
 	var rows []tele.Row
 	var curRow []tele.Btn
 
-	for i, m := range pg.Items {
+	for i, item := range pg.Items {
 		globalIdx := pg.Start + i
-		label := ""
+		label := item
 		if opts.Label != nil {
-			label = opts.Label(globalIdx, m)
-		} else {
-			label = TruncateRunes(m, maxRunes)
-			if opts.StarDefault && opts.DefaultModel != "" && strings.EqualFold(m, opts.DefaultModel) {
-				label = "⭐ " + label
-			}
-			if opts.Icon != "" {
-				label = opts.Icon + label
-			}
+			label = opts.Label(globalIdx, item)
 		}
-
 		data := ""
 		if opts.Data != nil {
-			data = opts.Data(globalIdx, m)
+			data = opts.Data(globalIdx, item)
 		}
-		btn := menu.Data(label, data)
-		curRow = append(curRow, btn)
+		curRow = append(curRow, menu.Data(label, data))
 		if len(curRow) == columns {
 			rows = append(rows, menu.Row(curRow...))
 			curRow = nil
@@ -273,4 +280,187 @@ func BuildModelPickerRows(menu *tele.ReplyMarkup, models []string, opts ModelPic
 	}
 
 	return ModelPickerResult{Page: pg, Rows: rows}
+}
+
+// BuildModelPickerRows slices models into the requested page and appends model
+// buttons (Columns per row, default 1) followed by the navigation row to rows.
+func BuildModelPickerRows(menu *tele.ReplyMarkup, models []string, opts ModelPickerOptions) ModelPickerResult {
+	labelFn := opts.Label
+	if labelFn == nil {
+		maxRunes := opts.LabelMaxRunes
+		if maxRunes <= 0 {
+			maxRunes = 28
+		}
+		labelFn = func(globalIdx int, m string) string {
+			return ModelPickerLabel(m, opts.DefaultModel, opts.StarDefault, opts.Icon, maxRunes)
+		}
+	}
+	return BuildStringPickerRows(menu, models, StringPickerOptions{
+		Page:       opts.Page,
+		PerPage:    opts.PerPage,
+		Columns:    opts.Columns,
+		PagePrefix: opts.PagePrefix,
+		NoopData:   opts.NoopData,
+		PageData:   opts.PageData,
+		PrevData:   opts.PrevData,
+		NextData:   opts.NextData,
+		PrevLabel:  opts.PrevLabel,
+		NextLabel:  opts.NextLabel,
+		Label:      labelFn,
+		Data:       opts.Data,
+	})
+}
+
+// ModelPickerLabel builds the default label for a model button.
+func ModelPickerLabel(model, defaultModel string, starDefault bool, icon string, maxRunes int) string {
+	label := TruncateRunes(model, maxRunes)
+	if starDefault && defaultModel != "" && strings.EqualFold(model, defaultModel) {
+		label = "⭐ " + label
+	}
+	if icon != "" {
+		label = icon + label
+	}
+	return label
+}
+
+// SplitModelSubprovider splits a model name like "ckey/3h15pm/CodeX-GPT-5.4"
+// into ("ckey", "3h15pm/CodeX-GPT-5.4", true). Models without a non-empty
+// prefix before "/" return ok=false.
+func SplitModelSubprovider(model string) (prefix, rest string, ok bool) {
+	idx := strings.Index(model, "/")
+	if idx <= 0 || idx >= len(model)-1 {
+		return "", model, false
+	}
+	return model[:idx], model[idx+1:], true
+}
+
+// ModelSubproviderGroup is a set of models sharing the same first path segment
+// (empty Name means models without a subprovider prefix).
+type ModelSubproviderGroup struct {
+	Name   string
+	Models []string
+}
+
+// DisplayName returns a human-friendly name for a subprovider group.
+func (g ModelSubproviderGroup) DisplayName() string {
+	if g.Name == "" {
+		return "Tanpa Subprovider"
+	}
+	return g.Name
+}
+
+// GroupModelsBySubprovider groups models by their first "/" segment. When no
+// model has a subprovider prefix, hasSub is false and a single ungrouped group
+// is returned. Named groups are sorted alphabetically; the ungrouped bucket is
+// placed last when present.
+func GroupModelsBySubprovider(models []string) (groups []ModelSubproviderGroup, hasSub bool) {
+	if len(models) == 0 {
+		return nil, false
+	}
+	byName := make(map[string]int)
+	for _, m := range models {
+		prefix, _, ok := SplitModelSubprovider(m)
+		if ok {
+			hasSub = true
+		}
+		key := ""
+		if ok {
+			key = prefix
+		}
+		idx, exists := byName[key]
+		if !exists {
+			idx = len(groups)
+			byName[key] = idx
+			groups = append(groups, ModelSubproviderGroup{Name: key})
+		}
+		groups[idx].Models = append(groups[idx].Models, m)
+	}
+	if !hasSub {
+		if groups == nil {
+			groups = []ModelSubproviderGroup{{Models: append([]string(nil), models...)}}
+		}
+		return groups, false
+	}
+	sort.SliceStable(groups, func(i, j int) bool {
+		// Ungrouped ("") always sorts last.
+		if groups[i].Name == "" {
+			return false
+		}
+		if groups[j].Name == "" {
+			return true
+		}
+		return groups[i].Name < groups[j].Name
+	})
+	return groups, true
+}
+
+// NeedsSubproviderStep reports whether a subprovider selection screen adds
+// value: there must be at least one prefixed model and more than one group.
+// If every model lives under the same prefix there is nothing to choose.
+func NeedsSubproviderStep(groups []ModelSubproviderGroup, hasSub bool) bool {
+	return hasSub && len(groups) > 1
+}
+
+// ModelIndexByName returns the first-occurrence index of each model in models,
+// used to keep selection callbacks mapped to the full provider model list even
+// when displaying a subprovider subset.
+func ModelIndexByName(models []string) map[string]int {
+	idxMap := make(map[string]int, len(models))
+	for i, m := range models {
+		if _, exists := idxMap[m]; !exists {
+			idxMap[m] = i
+		}
+	}
+	return idxMap
+}
+
+// SubproviderModelLabel builds the label for a model inside a subprovider view:
+// the subprovider prefix is stripped, then the label is truncated and optionally
+// starred when it matches defaultModel.
+func SubproviderModelLabel(model, defaultModel string, starDefault bool, icon string, maxRunes int) string {
+	_, rest, ok := SplitModelSubprovider(model)
+	display := model
+	if ok {
+		display = rest
+	}
+	label := TruncateRunes(display, maxRunes)
+	if starDefault && defaultModel != "" && strings.EqualFold(model, defaultModel) {
+		label = "⭐ " + label
+	}
+	if icon != "" {
+		label = icon + label
+	}
+	return label
+}
+
+// SubproviderGroupItems returns display labels for group buttons.
+func SubproviderGroupItems(groups []ModelSubproviderGroup) []string {
+	items := make([]string, len(groups))
+	for i, g := range groups {
+		icon := "📁"
+		if g.Name == "" {
+			icon = "📄"
+		}
+		items[i] = fmt.Sprintf("%s %s (%d)", icon, g.DisplayName(), len(g.Models))
+	}
+	return items
+}
+
+// BuildSubproviderGroupRows renders the subprovider selection screen.
+// groupData builds the callback for choosing a group at its global index.
+func BuildSubproviderGroupRows(menu *tele.ReplyMarkup, groups []ModelSubproviderGroup, opts StringPickerOptions) ModelPickerResult {
+	items := SubproviderGroupItems(groups)
+	if opts.Label == nil {
+		opts.Label = func(globalIdx int, item string) string {
+			return TruncateRunes(item, 40)
+		}
+	}
+	groupData := opts.Data
+	opts.Data = func(globalIdx int, _ string) string {
+		if groupData != nil {
+			return groupData(globalIdx, groups[globalIdx].DisplayName())
+		}
+		return ""
+	}
+	return BuildStringPickerRows(menu, items, opts)
 }

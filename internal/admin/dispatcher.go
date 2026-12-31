@@ -194,9 +194,48 @@ func (a *AdminBot) handleDynamicCallback(c tele.Context) error {
 		comboName := strings.TrimPrefix(data, "mod_set_c_")
 		return a.modelUI.HandleSetComboCallback(c, comboName)
 	}
+	if strings.HasPrefix(data, "mod_pg_") {
+		raw := strings.TrimPrefix(data, "mod_pg_")
+		lastUnderscore := strings.LastIndex(raw, "_")
+		if lastUnderscore != -1 {
+			provName := raw[:lastUnderscore]
+			var page int
+			fmt.Sscanf(raw[lastUnderscore+1:], "%d", &page)
+			txt, kb := a.modelUI.RenderProviderModelGroups(c, provName, page)
+			return c.EditOrSend(txt, kb, tele.ModeHTML)
+		}
+	}
+	if strings.HasPrefix(data, "mod_pgs_") {
+		raw := strings.TrimPrefix(data, "mod_pgs_")
+		lastUnderscore := strings.LastIndex(raw, "_")
+		if lastUnderscore != -1 {
+			provName := raw[:lastUnderscore]
+			var groupIdx int
+			fmt.Sscanf(raw[lastUnderscore+1:], "%d", &groupIdx)
+			txt, kb := a.modelUI.RenderProviderGroupModels(c, provName, groupIdx, 0)
+			return c.EditOrSend(txt, kb, tele.ModeHTML)
+		}
+	}
+	if strings.HasPrefix(data, "mod_pgm_") {
+		raw := strings.TrimPrefix(data, "mod_pgm_")
+		lastUnderscore := strings.LastIndex(raw, "_")
+		if lastUnderscore != -1 {
+			pagePart := raw[lastUnderscore+1:]
+			rest := raw[:lastUnderscore]
+			prevUnderscore := strings.LastIndex(rest, "_")
+			if prevUnderscore != -1 {
+				provName := rest[:prevUnderscore]
+				var groupIdx, page int
+				fmt.Sscanf(rest[prevUnderscore+1:], "%d", &groupIdx)
+				fmt.Sscanf(pagePart, "%d", &page)
+				txt, kb := a.modelUI.RenderProviderGroupModels(c, provName, groupIdx, page)
+				return c.EditOrSend(txt, kb, tele.ModeHTML)
+			}
+		}
+	}
 	if strings.HasPrefix(data, "mod_prov_") {
 		provName := strings.TrimPrefix(data, "mod_prov_")
-		txt, kb := a.modelUI.RenderProviderModels(c, provName, 0)
+		txt, kb := a.modelUI.RenderProviderModelsEntry(c, provName)
 		return c.EditOrSend(txt, kb, tele.ModeHTML)
 	}
 	if strings.HasPrefix(data, "mod_p_prev_") {
@@ -248,13 +287,61 @@ func (a *AdminBot) handleDynamicCallback(c tele.Context) error {
 		txt, kb := a.modelUI.RenderFallbackProvidersList(c, "tts")
 		return c.EditOrSend(txt, kb, tele.ModeHTML)
 	}
+	if strings.HasPrefix(data, "mod_fb_gm_") {
+		raw := strings.TrimPrefix(data, "mod_fb_gm_")
+		mode, rest, ok := strings.Cut(raw, "_")
+		if ok {
+			lastUnderscore := strings.LastIndex(rest, "_")
+			if lastUnderscore != -1 {
+				var page int
+				fmt.Sscanf(rest[lastUnderscore+1:], "%d", &page)
+				rest = rest[:lastUnderscore]
+				prevUnderscore := strings.LastIndex(rest, "_")
+				if prevUnderscore != -1 {
+					var groupIdx int
+					fmt.Sscanf(rest[prevUnderscore+1:], "%d", &groupIdx)
+					provName := rest[:prevUnderscore]
+					txt, kb := a.modelUI.RenderFallbackGroupModels(c, mode, provName, groupIdx, page)
+					return c.EditOrSend(txt, kb, tele.ModeHTML)
+				}
+			}
+		}
+	}
+	if strings.HasPrefix(data, "mod_fb_gp_") {
+		raw := strings.TrimPrefix(data, "mod_fb_gp_")
+		mode, rest, ok := strings.Cut(raw, "_")
+		if ok {
+			lastUnderscore := strings.LastIndex(rest, "_")
+			if lastUnderscore != -1 {
+				provName := rest[:lastUnderscore]
+				var page int
+				fmt.Sscanf(rest[lastUnderscore+1:], "%d", &page)
+				txt, kb := a.modelUI.RenderFallbackModelGroups(c, mode, provName, page)
+				return c.EditOrSend(txt, kb, tele.ModeHTML)
+			}
+		}
+	}
+	if strings.HasPrefix(data, "mod_fb_g_") {
+		raw := strings.TrimPrefix(data, "mod_fb_g_")
+		mode, rest, ok := strings.Cut(raw, "_")
+		if ok {
+			lastUnderscore := strings.LastIndex(rest, "_")
+			if lastUnderscore != -1 {
+				provName := rest[:lastUnderscore]
+				var groupIdx int
+				fmt.Sscanf(rest[lastUnderscore+1:], "%d", &groupIdx)
+				txt, kb := a.modelUI.RenderFallbackGroupModels(c, mode, provName, groupIdx, 0)
+				return c.EditOrSend(txt, kb, tele.ModeHTML)
+			}
+		}
+	}
 	if strings.HasPrefix(data, "mod_fb_prov_") {
 		raw := strings.TrimPrefix(data, "mod_fb_prov_")
 		parts := strings.SplitN(raw, "_", 2)
 		if len(parts) == 2 {
 			mode := parts[0]
 			provName := parts[1]
-			txt, kb := a.modelUI.RenderFallbackProviderModels(c, mode, provName, 0)
+			txt, kb := a.modelUI.RenderFallbackProviderModelsEntry(c, mode, provName)
 			return c.EditOrSend(txt, kb, tele.ModeHTML)
 		}
 	}
@@ -357,6 +444,23 @@ func (a *AdminBot) handleDynamicCallback(c tele.Context) error {
 	}
 
 	// Provider Wizard Model Picker (new provider) Callbacks
+	if strings.HasPrefix(data, "wiz_sel_mg_") {
+		raw := strings.TrimPrefix(data, "wiz_sel_mg_")
+		var groupIdx, page int
+		if n, _ := fmt.Sscanf(raw, "%d_%d", &groupIdx, &page); n == 2 {
+			return a.wizard.HandleModelGroupModelsPage(c, groupIdx, page)
+		}
+	}
+	if strings.HasPrefix(data, "wiz_sel_gp_") {
+		if page, ok := ParsePickerIndex(data, "wiz_sel_gp_"); ok {
+			return a.wizard.HandleModelGroupPage(c, page)
+		}
+	}
+	if strings.HasPrefix(data, "wiz_sel_g_") {
+		if idx, ok := ParsePickerIndex(data, "wiz_sel_g_"); ok {
+			return a.wizard.HandleModelGroup(c, idx)
+		}
+	}
 	if strings.HasPrefix(data, "wiz_sel_p_") {
 		if page, ok := ParsePickerPage(data, "wiz_sel"); ok {
 			return a.wizard.HandleModelPage(c, page)
@@ -368,6 +472,23 @@ func (a *AdminBot) handleDynamicCallback(c tele.Context) error {
 		}
 	}
 	// Edit Provider Default Model Picker Callbacks
+	if strings.HasPrefix(data, "wiz_edm_mg_") {
+		raw := strings.TrimPrefix(data, "wiz_edm_mg_")
+		var groupIdx, page int
+		if n, _ := fmt.Sscanf(raw, "%d_%d", &groupIdx, &page); n == 2 {
+			return a.wizard.HandleEditPickDefaultModelGroupModelsPage(c, groupIdx, page)
+		}
+	}
+	if strings.HasPrefix(data, "wiz_edm_gp_") {
+		if page, ok := ParsePickerIndex(data, "wiz_edm_gp_"); ok {
+			return a.wizard.HandleEditPickDefaultModelPage(c, page)
+		}
+	}
+	if strings.HasPrefix(data, "wiz_edm_g_") {
+		if idx, ok := ParsePickerIndex(data, "wiz_edm_g_"); ok {
+			return a.wizard.HandleEditPickDefaultModelGroup(c, idx)
+		}
+	}
 	if strings.HasPrefix(data, "wiz_edm_p_") {
 		if page, ok := ParsePickerPage(data, "wiz_edm"); ok {
 			return a.wizard.HandleEditPickDefaultModelPage(c, page)
@@ -424,6 +545,18 @@ func (a *AdminBot) handleDynamicCallback(c tele.Context) error {
 		provID := strings.TrimPrefix(data, "cwiz_prov_")
 		return a.comboWizard.HandleProviderSelect(c, provID)
 	}
+	if strings.HasPrefix(data, "cwiz_mod_mg_") {
+		raw := strings.TrimPrefix(data, "cwiz_mod_mg_")
+		var groupIdx, page int
+		if n, _ := fmt.Sscanf(raw, "%d_%d", &groupIdx, &page); n == 2 {
+			return a.comboWizard.HandleModelGroupModelsPage(c, groupIdx, page)
+		}
+	}
+	if strings.HasPrefix(data, "cwiz_mod_g_") {
+		var groupIdx int
+		fmt.Sscanf(strings.TrimPrefix(data, "cwiz_mod_g_"), "%d", &groupIdx)
+		return a.comboWizard.HandleModelGroup(c, groupIdx)
+	}
 	if strings.HasPrefix(data, "cwiz_mod_p_") {
 		var page int
 		fmt.Sscanf(strings.TrimPrefix(data, "cwiz_mod_p_"), "%d", &page)
@@ -442,6 +575,18 @@ func (a *AdminBot) handleDynamicCallback(c tele.Context) error {
 	if strings.HasPrefix(data, "cwiz_ed_prov_") {
 		provID := strings.TrimPrefix(data, "cwiz_ed_prov_")
 		return a.comboWizard.HandleEditAddTargetProvSelect(c, provID)
+	}
+	if strings.HasPrefix(data, "cwiz_ed_mod_mg_") {
+		raw := strings.TrimPrefix(data, "cwiz_ed_mod_mg_")
+		var groupIdx, page int
+		if n, _ := fmt.Sscanf(raw, "%d_%d", &groupIdx, &page); n == 2 {
+			return a.comboWizard.HandleEditAddTargetModGroupPage(c, groupIdx, page)
+		}
+	}
+	if strings.HasPrefix(data, "cwiz_ed_mod_g_") {
+		var groupIdx int
+		fmt.Sscanf(strings.TrimPrefix(data, "cwiz_ed_mod_g_"), "%d", &groupIdx)
+		return a.comboWizard.HandleEditAddTargetModGroup(c, groupIdx)
 	}
 	if strings.HasPrefix(data, "cwiz_ed_mod_p_") {
 		var page int
@@ -575,6 +720,32 @@ func (a *AdminBot) handleDynamicCallback(c tele.Context) error {
 	}
 	if data == "lim_mod_provs" {
 		return a.limitsUI.RenderLimitProvidersPicker(c)
+	}
+	if strings.HasPrefix(data, "lim_mod_gm_") {
+		raw := strings.TrimPrefix(data, "lim_mod_gm_")
+		lastUnderscore := strings.LastIndex(raw, "_")
+		if lastUnderscore != -1 {
+			pagePart := raw[lastUnderscore+1:]
+			rest := raw[:lastUnderscore]
+			prevUnderscore := strings.LastIndex(rest, "_")
+			if prevUnderscore != -1 {
+				provName := rest[:prevUnderscore]
+				var groupIdx, page int
+				fmt.Sscanf(rest[prevUnderscore+1:], "%d", &groupIdx)
+				fmt.Sscanf(pagePart, "%d", &page)
+				return a.limitsUI.RenderLimitProviderGroupModels(c, provName, groupIdx, page)
+			}
+		}
+	}
+	if strings.HasPrefix(data, "lim_mod_g_") {
+		raw := strings.TrimPrefix(data, "lim_mod_g_")
+		lastUnderscore := strings.LastIndex(raw, "_")
+		if lastUnderscore != -1 {
+			provName := raw[:lastUnderscore]
+			var groupIdx int
+			fmt.Sscanf(raw[lastUnderscore+1:], "%d", &groupIdx)
+			return a.limitsUI.RenderLimitProviderGroupModels(c, provName, groupIdx, 0)
+		}
 	}
 	if strings.HasPrefix(data, "lim_mod_prov_") {
 		raw := strings.TrimPrefix(data, "lim_mod_prov_")

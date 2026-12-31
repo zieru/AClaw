@@ -1013,6 +1013,33 @@ func (ui *LimitsUI) RenderLimitProviderModelsPicker(c tele.Context, provName str
 		return c.EditOrSend(fmt.Sprintf("🤖 <b>PROVIDER: %s</b>\n\n<i>(Tidak ada model terdaftar untuk provider ini)</i>", html.EscapeString(provName)), menu, tele.ModeHTML)
 	}
 
+	groups, hasSub := GroupModelsBySubprovider(allModels)
+	if NeedsSubproviderStep(groups, hasSub) {
+		menu := &tele.ReplyMarkup{}
+		res := BuildSubproviderGroupRows(menu, groups, StringPickerOptions{
+			Page:       page,
+			PerPage:    DefaultPickerPerPage,
+			Columns:    2,
+			PagePrefix: "lim_mod_prov",
+			NoopData:   "mod_noop",
+			PageData:   func(pg int) string { return fmt.Sprintf("lim_mod_prov_%s_%d", provName, pg) },
+			Data:       func(idx int, _ string) string { return fmt.Sprintf("lim_mod_g_%s_%d", provName, idx) },
+		})
+
+		var sb strings.Builder
+		sb.WriteString(fmt.Sprintf("🤖 <b>PILIH SUBPROVIDER: %s</b>\n", html.EscapeString(strings.ToUpper(provName))))
+		sb.WriteString(fmt.Sprintf("Scope: <code>%s:%s</code> | Hal <code>%d/%d</code> (Total: <code>%d model</code>)\n\n",
+			html.EscapeString(sess.Scope), html.EscapeString(sess.ScopeID), res.Page.Page+1, res.Page.TotalPages, len(allModels)))
+		sb.WriteString("Pilih subprovider terlebih dahulu, lalu pilih model:\n")
+
+		rows := res.Rows
+		btnBackProv := menu.Data("⬅️ Daftar Provider", "lim_mod_provs")
+		btnBackMain := menu.Data("🏠 Menu Model", "lim_mod_menu")
+		rows = append(rows, menu.Row(btnBackProv, btnBackMain))
+		menu.Inline(rows...)
+		return c.EditOrSend(sb.String(), menu, tele.ModeHTML)
+	}
+
 	menu := &tele.ReplyMarkup{}
 	res := BuildModelPickerRows(menu, allModels, ModelPickerOptions{
 		Page:          page,
@@ -1049,6 +1076,76 @@ func (ui *LimitsUI) RenderLimitProviderModelsPicker(c tele.Context, provName str
 	btnBackMain := menu.Data("🏠 Menu Model", "lim_mod_menu")
 	rows = append(rows, menu.Row(btnBackProv, btnBackMain))
 
+	menu.Inline(rows...)
+
+	return c.EditOrSend(sb.String(), menu, tele.ModeHTML)
+}
+
+// RenderLimitProviderGroupModels renders paginated models inside one
+// subprovider group for the limits model picker.
+func (ui *LimitsUI) RenderLimitProviderGroupModels(c tele.Context, provName string, groupIdx, page int) error {
+	sess, ok := ui.GetSession(c.Sender().ID)
+	if !ok || sess.Scope == "" {
+		return ui.StartLimitsWizard(c)
+	}
+	if ui.provManager == nil {
+		return c.Reply("❌ Provider Manager tidak tersedia.")
+	}
+	p, ok := ui.provManager.Get(provName)
+	if !ok || p == nil {
+		return c.Reply("❌ Provider tidak ditemukan atau sedang dinonaktifkan.")
+	}
+
+	allModels := ui.getAllModelsForProvider(p)
+	groups, hasSub := GroupModelsBySubprovider(allModels)
+	if !hasSub || groupIdx < 0 || groupIdx >= len(groups) {
+		return ui.RenderLimitProviderModelsPicker(c, provName, 0)
+	}
+	group := groups[groupIdx]
+	idxMap := ModelIndexByName(allModels)
+
+	menu := &tele.ReplyMarkup{}
+	res := BuildModelPickerRows(menu, group.Models, ModelPickerOptions{
+		Page:          page,
+		PerPage:       DefaultPickerPerPage,
+		Columns:       1,
+		LabelMaxRunes: 28,
+		PagePrefix:    "lim_mod_gm",
+		NoopData:      "mod_noop",
+		PageData:      func(pg int) string { return fmt.Sprintf("lim_mod_gm_%s_%d_%d", provName, groupIdx, pg) },
+		Label: func(_ int, m string) string {
+			return SubproviderModelLabel(m, p.DefaultModel(), true, "", 28)
+		},
+		Data: func(_ int, m string) string {
+			return fmt.Sprintf("lim_mod_pick_%s_%d", provName, idxMap[m])
+		},
+	})
+
+	var sb strings.Builder
+	sb.WriteString(fmt.Sprintf("🤖 <b>DAFTAR MODEL: %s</b>\n", html.EscapeString(strings.ToUpper(provName))))
+	sb.WriteString(fmt.Sprintf("Subprovider: 📁 <b>%s</b> (%d model)\n", html.EscapeString(group.DisplayName()), len(group.Models)))
+	sb.WriteString(fmt.Sprintf("Scope: <code>%s:%s</code> | Hal <code>%d/%d</code>\n\n",
+		html.EscapeString(sess.Scope), html.EscapeString(sess.ScopeID), res.Page.Page+1, res.Page.TotalPages))
+	sb.WriteString("Klik model di bawah untuk mengaktifkannya:\n\n")
+
+	for i, m := range res.Page.Items {
+		globalIdx := res.Page.Start + i + 1
+		defTag := ""
+		if strings.EqualFold(m, p.DefaultModel()) {
+			defTag = " ⭐ (Default)"
+		}
+		_, rest, ok := SplitModelSubprovider(m)
+		display := m
+		if ok {
+			display = rest
+		}
+		sb.WriteString(fmt.Sprintf("%d. <code>%s</code>%s\n", globalIdx, html.EscapeString(display), defTag))
+	}
+
+	rows := res.Rows
+	btnGroups := menu.Data("⬅️ Pilih Subprovider", fmt.Sprintf("lim_mod_prov_%s_0", provName))
+	btnBackMain := menu.Data("🏠 Menu Model", "lim_mod_menu")
+	rows = append(rows, menu.Row(btnGroups, btnBackMain))
 	menu.Inline(rows...)
 
 	return c.EditOrSend(sb.String(), menu, tele.ModeHTML)
